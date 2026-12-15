@@ -48,6 +48,7 @@ export type TweakpaneUiResult = {
   rootPanes: Pane[];
   setKaDisabled: (disabled: boolean) => void;
   refreshEnvelopeUi: () => void;
+  refreshSpawnUi: () => void;
   frameTimeCallbacks: FrameTimeGraphCallbacks | null;
   /** Call when a custom texture is saved or removed so the texture picker can show/hide "Custom". */
   setCustomTextureAvailable: (available: boolean) => void;
@@ -108,6 +109,7 @@ export function createTweakpaneUi(
     bindings: particleBindings,
     setKaDisabled,
     refreshEnvelopeUi,
+    refreshSpawnUi,
   } = createParticlePane(params, context, { compileConfig: options.compileConfig });
   container.appendChild(particlePane.element);
   for (const binding of particleBindings) {
@@ -133,6 +135,7 @@ export function createTweakpaneUi(
     rootPanes,
     setKaDisabled,
     refreshEnvelopeUi,
+    refreshSpawnUi,
     frameTimeCallbacks,
     setCustomTextureAvailable,
     setCustomObjectAvailable,

@@ -26,6 +26,7 @@ const {
   rootPanes,
   setKaDisabled,
   refreshEnvelopeUi,
+  refreshSpawnUi,
   frameTimeCallbacks,
   setCustomTextureAvailable,
   setCustomObjectAvailable,
@@ -48,8 +49,11 @@ applyWorkspace();
 const app = createDemoApp(container, params, frameTimeCallbacks);
 
 function refreshAfterBulkParamsChange(): void {
-  for (const b of bindings) b.refresh();
+  for (const b of bindings) {
+    if (typeof b.refresh === 'function') b.refresh();
+  }
   refreshEnvelopeUi();
+  refreshSpawnUi();
   setKaDisabled(params.particle.useDiffuseAsAmbient);
   app.scene.light.setColor(params.lighting.color.r, params.lighting.color.g, params.lighting.color.b);
   app.applyCamera();

@@ -1,5 +1,37 @@
-import type { ParticleBatchOptions } from '@nleidman/particular';
+import type { ParticleBatchOptions, SpawnArea } from '@nleidman/particular';
 import type { Params } from './persistParams';
+
+const DEG_TO_RAD = Math.PI / 180;
+
+function compileSpawnArea(sa: Params['particle']['spawnArea']): SpawnArea {
+  const rotation = sa.rotation * DEG_TO_RAD;
+  if (sa.shape === 'rectangle') {
+    return {
+      shape: 'rectangle',
+      width: sa.width,
+      height: sa.height,
+      depth: sa.depth,
+      rotation,
+      distribution: sa.distribution,
+    };
+  }
+  if (sa.shape === 'line') {
+    return {
+      shape: 'line',
+      length: sa.length,
+      rotation,
+      distribution: sa.distribution,
+    };
+  }
+  return {
+    shape: 'ellipse',
+    rx: sa.rx,
+    ry: sa.ry,
+    rz: sa.rz,
+    rotation,
+    distribution: sa.distribution,
+  };
+}
 
 /**
  * Maps current params and click position to a ParticleBatchOptions object for emitting a batch.
@@ -31,7 +63,7 @@ export function compileConfig(params: Params, originX: number, originY: number):
       offset: { column: a.column, row: a.row },
       sweep: { by: a.sweepBy, stepTime: a.sweepStepTime, stepCount: a.sweepStepCount },
     },
-    spawnSize: p.spawnSize,
+    spawnArea: compileSpawnArea(p.spawnArea),
     attack: {
       mode: p.attack.mode,
       duration: p.attack.duration,

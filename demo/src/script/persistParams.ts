@@ -1,4 +1,4 @@
-import type { EmitterOrientation } from '@nleidman/particular';
+import type { EmitterOrientation, SpawnDistribution, SpawnShape } from '@nleidman/particular';
 
 const STORAGE_KEY = 'particular-demo-params';
 
@@ -80,7 +80,18 @@ const defaultParams = {
     randomStartRotation: false,
     gravity: { x: 0, y: -500, z: 0 },
     spawnDuration: 200,
-    spawnSize: 60,
+    spawnArea: {
+      shape: 'ellipse' as SpawnShape,
+      distribution: 'velocity-biased' as SpawnDistribution,
+      rx: 60,
+      ry: 60,
+      rz: 60,
+      width: 120,
+      height: 120,
+      depth: 0,
+      length: 120,
+      rotation: 0,
+    },
     attack: {
       mode: 'none' as const,
       duration: 1,
@@ -231,6 +242,22 @@ function migrateLegacy(parsed: Record<string, unknown>): void {
     const s = Math.max(0, Math.min(1, p.velocitySpread as number));
     p.velocitySpread = { x: s, y: s, z: s };
   }
+  if (p && typeof p.spawnSize === 'number' && !p.spawnArea) {
+    const s = Math.max(0, Number.isFinite(p.spawnSize) ? p.spawnSize : 60);
+    p.spawnArea = {
+      shape: 'ellipse',
+      distribution: 'velocity-biased',
+      rx: s,
+      ry: s,
+      rz: s,
+      width: s * 2,
+      height: s * 2,
+      depth: 0,
+      length: s * 2,
+      rotation: 0,
+    };
+    delete p.spawnSize;
+  }
 }
 
 function validateParams(loaded: Params): void {
@@ -360,6 +387,27 @@ function validateParams(loaded: Params): void {
   };
   p.attack = validateEnvelope(p.attack, d.particle.attack);
   p.decay = validateEnvelope(p.decay, d.particle.decay);
+  if (!p.spawnArea || typeof p.spawnArea !== 'object') {
+    p.spawnArea = JSON.parse(JSON.stringify(d.particle.spawnArea)) as Params['particle']['spawnArea'];
+  } else {
+    const sa = p.spawnArea;
+    const dsa = d.particle.spawnArea;
+    if (sa.shape !== 'ellipse' && sa.shape !== 'rectangle' && sa.shape !== 'line') {
+      sa.shape = dsa.shape;
+    }
+    if (sa.distribution !== 'velocity-biased' && sa.distribution !== 'edge' && sa.distribution !== 'random') {
+      sa.distribution = dsa.distribution;
+    }
+    const clampDim = (val: unknown, fallback: number) => (typeof val === 'number' && Number.isFinite(val) ? Math.max(0, val) : fallback);
+    sa.rx = clampDim(sa.rx, dsa.rx);
+    sa.ry = clampDim(sa.ry, dsa.ry);
+    sa.rz = clampDim(sa.rz, dsa.rz);
+    sa.width = clampDim(sa.width, dsa.width);
+    sa.height = clampDim(sa.height, dsa.height);
+    sa.depth = clampDim(sa.depth, dsa.depth);
+    sa.length = clampDim(sa.length, dsa.length);
+    sa.rotation = typeof sa.rotation === 'number' && Number.isFinite(sa.rotation) ? sa.rotation : dsa.rotation;
+  }
   p.Ns = nearestPowerOfTwo(p.Ns);
 }
 
@@ -465,7 +513,7 @@ export function resetParamsToDefaults(params: Params): void {
   pe.texture = de.texture;
   pe.atlasLayout = { ...de.atlasLayout };
   pe.bloom = { ...de.bloom };
-  Object.assign(params.particle, JSON.parse(JSON.stringify(d.particle)) as Params['particle']);
+  assignParticleBranchInto(params.particle, d.particle);
 }
 
 export function createPersistentParams(): Params {

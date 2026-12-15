@@ -14,10 +14,13 @@ import type {
   ParticleBatchOptions,
   ParticleBatchProcessed,
   ParticleEnvelope,
+  SpawnAreaProcessed,
+  SpawnDistribution,
+  SpawnShape,
 } from './types';
 
-/** std140 Emitter block size in floats (includes padding before atlasSweepOptions vec3 + attack vec4). */
-const EMITTER_UBO_FLOAT_COUNT = 84;
+/** std140 Emitter block size in floats (includes padding and spawnExtents vec3). */
+const EMITTER_UBO_FLOAT_COUNT = 88;
 
 const DEFAULT_ENVELOPE: ParticleEnvelope = {
   mode: 'none',
@@ -33,6 +36,81 @@ function envelopeModeToShader(mode: EnvelopeMode): number {
   if (mode === 'size') return 1;
   if (mode === 'opacity') return 2;
   return 0;
+}
+
+function clampNonNegative(value: number | undefined, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : fallback;
+}
+
+function normalizeRotation(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function normalizeDistribution(value: SpawnDistribution | undefined): SpawnDistribution {
+  if (value === 'edge' || value === 'random') return value;
+  return 'velocity-biased';
+}
+
+function spawnShapeToShader(shape: SpawnShape): number {
+  if (shape === 'rectangle') return 1;
+  if (shape === 'line') return 2;
+  return 0;
+}
+
+function spawnDistributionToShader(distribution: SpawnDistribution): number {
+  if (distribution === 'edge') return 1;
+  if (distribution === 'random') return 2;
+  return 0;
+}
+
+function normalizeSpawnArea(options: ParticleBatchOptions): SpawnAreaProcessed {
+  const area = options.spawnArea;
+  if (area) {
+    const distribution = normalizeDistribution(area.distribution);
+    const rotation = normalizeRotation(area.rotation);
+    if (area.shape === 'rectangle') {
+      return {
+        shape: 'rectangle',
+        distribution,
+        extents: {
+          x: clampNonNegative(area.width) * 0.5,
+          y: clampNonNegative(area.height) * 0.5,
+          z: clampNonNegative(area.depth) * 0.5,
+        },
+        rotation,
+      };
+    }
+    if (area.shape === 'line') {
+      return {
+        shape: 'line',
+        distribution,
+        extents: {
+          x: clampNonNegative(area.length) * 0.5,
+          y: 0,
+          z: 0,
+        },
+        rotation,
+      };
+    }
+    return {
+      shape: 'ellipse',
+      distribution,
+      extents: {
+        x: clampNonNegative(area.rx),
+        y: clampNonNegative(area.ry),
+        z: clampNonNegative(area.rz),
+      },
+      rotation,
+    };
+  }
+
+  const legacyRadius = clampNonNegative(options.spawnSize);
+  return {
+    shape: 'ellipse',
+    distribution: 'velocity-biased',
+    extents: { x: legacyRadius, y: legacyRadius, z: legacyRadius },
+    rotation: 0,
+  };
 }
 
 function normalizeEnvelope(envelope: ParticleEnvelope | undefined): ParticleEnvelope {
@@ -140,6 +218,8 @@ export class Emitter extends Entity {
       velocityBias: options.velocityBias ?? { x: 0, y: 0, z: 0 },
       velocitySpread: options.velocitySpread ?? { x: 1, y: 1, z: 1 },
       spawnDuration: options.spawnDuration ?? 0,
+      spawnSize: clampNonNegative(options.spawnSize),
+      spawnArea: normalizeSpawnArea(options),
       atlas: options.atlas ?? { offset: { column: 0, row: 0 } },
       attack: normalizeEnvelope(options.attack),
       decay: normalizeEnvelope(options.decay),
@@ -160,6 +240,8 @@ export class Emitter extends Entity {
     // World position in logical (CSS) pixels; vertex shader scales by uPixelRatio for physical output
     const logicalHeight = this.engine.resolution.y / this.engine.pixelRatio;
     const world = M4.translation(particleBatch.origin.x, logicalHeight - particleBatch.origin.y, 0);
+    const spawnRotCos = Math.cos(particleBatch.spawnArea.rotation);
+    const spawnRotSin = Math.sin(particleBatch.spawnArea.rotation);
 
     // particle buffer data, structured using std140 layout
     const particleBufferData = new Float32Array([
@@ -197,12 +279,12 @@ export class Emitter extends Entity {
       particleBatch.drag,
       particleBatch.angularDrag,
       particleBatch.spawnDuration / 1000, // spawn duration in seconds
-      particleBatch.spawnSize,
+      spawnShapeToShader(particleBatch.spawnArea.shape),
 
       envelopeModeToShader(particleBatch.decay.mode),
       particleBatch.decay.duration,
       particleBatch.omega0,
-      0, // padding (std140: align decayBezier vec4)
+      spawnDistributionToShader(particleBatch.spawnArea.distribution),
 
       particleBatch.decay.bezier.x1,
       particleBatch.decay.bezier.y1,
@@ -212,13 +294,13 @@ export class Emitter extends Entity {
       this.atlasLayout.columns,
       this.atlasLayout.rows,
 
-      // vec2, randomStartRotation (0/1), padding
+      // vec2 atlasOffset, float randomStartRotation, pad (align vec2), vec2 spawnRotation
       particleBatch.atlas.offset.column,
       particleBatch.atlas.offset.row,
       particleBatch.randomStartRotation ? 1 : 0,
-      0, // padding after randomStartRotation
-      0, // std140: align following vec3 to 16-byte boundary
-      0, // std140: align following vec3 to 16-byte boundary
+      0, // std140: align spawnRotation vec2 to 8-byte boundary
+      spawnRotCos,
+      spawnRotSin,
 
       // vec3 and a padding byte
       particleBatch.atlas?.sweep?.by !== 'column' ? 0 : 1,
@@ -257,6 +339,12 @@ export class Emitter extends Entity {
       particleBatch.attack.bezier.y1,
       particleBatch.attack.bezier.x2,
       particleBatch.attack.bezier.y2,
+
+      // vec3 spawnExtents (std140: vec3 + padding)
+      particleBatch.spawnArea.extents.x,
+      particleBatch.spawnArea.extents.y,
+      particleBatch.spawnArea.extents.z,
+      0, // padding
     ]);
 
     const batch = { particleBatch, id, data: particleBufferData, startTime };

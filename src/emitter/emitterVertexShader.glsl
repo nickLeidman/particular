@@ -39,12 +39,12 @@ layout(std140) uniform Emitter {
     float drag;
     float angularDrag;
     float spawnDuration;
-    float spawnSize;
+    float spawnShape;
 
     float decayMode;
     float decayDuration;
     float omega0;
-    // padding byte
+    float spawnDistribution;
 
     vec4 decayBezier;
 
@@ -52,7 +52,8 @@ layout(std140) uniform Emitter {
 
     vec2 atlasOffset;
     float randomStartRotation;
-    // padding byte
+    // padding float (align vec2)
+    vec2 spawnRotation;
 
     vec3 atlasSweepOptions;
     // padding byte
@@ -75,6 +76,9 @@ layout(std140) uniform Emitter {
     float attackDuration;
 
     vec4 attackBezier;
+
+    vec3 spawnExtents;
+    // padding byte
 };
 
 uniform sampler2D uNoiseTexture;
@@ -94,7 +98,7 @@ out vec2 vTexCoords;
 out float vAge;
 
 const float PI = 3.14159265359;
-// Noise offsets: rotation 10,13-17; velocity 30,40,50; angular 100; size 110; age 120; color 200
+// Noise offsets: rotation 10,13-17; velocity 30,40,50; spawn 60-62; angular 100; size 110; age 120; color 200
 const float NOISE_SPIN_START_ANGLE = 10.0;
 const float NOISE_INITIAL_AXIS = 13.0;
 const float NOISE_INITIAL_ANGLE = 15.0;
@@ -123,6 +127,8 @@ vec3 randomUnitAxis(float index, float offset) {
     float rxy = sqrt(max(0.0, 1.0 - z * z));
     return vec3(rxy * cos(theta), rxy * sin(theta), z);
 }
+
+#include ../shaderFragments/spawn.glsl
 
 void main() {
     float instanceIndex = float(gl_InstanceID);
@@ -187,10 +193,15 @@ void main() {
         (sampleNoiseNormalized(instanceIndex, batchHash + 50.0) * velocitySpread.z + velocityBias.z) * v0.z
     );
 
-    // bias spawn based on velocity direction (avoid normalize(zero) => NaN)
-    float velLen = length(velocity);
-    vec3 spawnBias = velLen > 1e-9 ? normalize(velocity) : vec3(0.0);
-    vec3 spawnDisplacement = spawnBias * spawnSize;
+    vec3 spawnDisplacement = computeSpawnDisplacement(
+        spawnShape,
+        spawnDistribution,
+        spawnExtents,
+        spawnRotation,
+        velocity,
+        instanceIndex,
+        batchHash
+    );
 
     vec3 baseDisplacement = displaceInFluid(velocity, gravity, age, drag);
     vec3 sway = vec3(0.0);

@@ -1,7 +1,7 @@
 import type { ParticleBatchOptions } from '@nleidman/particular';
+import type { BindingApi } from '@tweakpane/core';
 import * as EssentialsPlugin from '@tweakpane/plugin-essentials';
 import { CubicBezier, type CubicBezierApi } from '@tweakpane/plugin-essentials';
-import type { BindingApi } from '@tweakpane/core';
 import { Pane } from 'tweakpane';
 import type { Params } from '../../script/persistParams';
 import { Ns_POW2 } from '../../script/persistParams';
@@ -17,6 +17,7 @@ export type ParticlePaneResult = {
   bindings: BindingApi[];
   setKaDisabled: (disabled: boolean) => void;
   refreshEnvelopeUi: () => void;
+  refreshSpawnUi: () => void;
 };
 
 export const createParticlePane = (
@@ -116,20 +117,93 @@ export const createParticlePane = (
       z: { step: 100 },
     }),
   );
+  const spawnFolder = particlePane.addFolder({ title: 'Spawn', expanded: true });
   bindings.push(
-    particlePane.addBinding(params.particle, 'spawnDuration', {
+    spawnFolder.addBinding(params.particle, 'spawnDuration', {
       min: 0,
       step: 10,
-      label: 'spawn duration (ms)',
+      label: 'duration (ms)',
     }),
   );
+  const spawnShapeBinding = spawnFolder.addBinding(params.particle.spawnArea, 'shape', {
+    options: { ellipse: 'ellipse', rectangle: 'rectangle', line: 'line' },
+    label: 'shape',
+  }) as ChangeableBindingApi;
+  bindings.push(spawnShapeBinding);
   bindings.push(
-    particlePane.addBinding(params.particle, 'spawnSize', {
-      min: 0,
-      step: 1,
-      label: 'spawn size (px)',
+    spawnFolder.addBinding(params.particle.spawnArea, 'distribution', {
+      options: { 'velocity-biased': 'velocity-biased', edge: 'edge', random: 'random' },
+      label: 'distribution',
     }),
   );
+
+  const ellipseRxBinding = spawnFolder.addBinding(params.particle.spawnArea, 'rx', {
+    min: 0,
+    step: 1,
+    label: 'radius X (px)',
+  });
+  const ellipseRyBinding = spawnFolder.addBinding(params.particle.spawnArea, 'ry', {
+    min: 0,
+    step: 1,
+    label: 'radius Y (px)',
+  });
+  const ellipseRzBinding = spawnFolder.addBinding(params.particle.spawnArea, 'rz', {
+    min: 0,
+    step: 1,
+    label: 'radius Z (px)',
+  });
+  const rectWidthBinding = spawnFolder.addBinding(params.particle.spawnArea, 'width', {
+    min: 0,
+    step: 1,
+    label: 'width (px)',
+  });
+  const rectHeightBinding = spawnFolder.addBinding(params.particle.spawnArea, 'height', {
+    min: 0,
+    step: 1,
+    label: 'height (px)',
+  });
+  const rectDepthBinding = spawnFolder.addBinding(params.particle.spawnArea, 'depth', {
+    min: 0,
+    step: 1,
+    label: 'depth (px)',
+  });
+  const lineLengthBinding = spawnFolder.addBinding(params.particle.spawnArea, 'length', {
+    min: 0,
+    step: 1,
+    label: 'length (px)',
+  });
+  const spawnRotationBinding = spawnFolder.addBinding(params.particle.spawnArea, 'rotation', {
+    min: -180,
+    max: 180,
+    step: 1,
+    label: 'rotation (°)',
+  });
+  bindings.push(
+    ellipseRxBinding,
+    ellipseRyBinding,
+    ellipseRzBinding,
+    rectWidthBinding,
+    rectHeightBinding,
+    rectDepthBinding,
+    lineLengthBinding,
+    spawnRotationBinding,
+  );
+
+  const refreshSpawnUi = () => {
+    const shape = params.particle.spawnArea.shape;
+    const isEllipse = shape === 'ellipse';
+    const isRect = shape === 'rectangle';
+    const isLine = shape === 'line';
+    ellipseRxBinding.hidden = !isEllipse;
+    ellipseRyBinding.hidden = !isEllipse;
+    ellipseRzBinding.hidden = !isEllipse;
+    rectWidthBinding.hidden = !isRect;
+    rectHeightBinding.hidden = !isRect;
+    rectDepthBinding.hidden = !isRect;
+    lineLengthBinding.hidden = !isLine;
+  };
+  refreshSpawnUi();
+  spawnShapeBinding.on('change', refreshSpawnUi);
   const attackFolder = particlePane.addFolder({ title: 'Attack', expanded: true });
   bindings.push(
     attackFolder.addBinding(params.particle.attack, 'mode', {
@@ -353,5 +427,6 @@ export const createParticlePane = (
     bindings,
     setKaDisabled,
     refreshEnvelopeUi,
+    refreshSpawnUi,
   };
 };

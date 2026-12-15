@@ -42,12 +42,12 @@ layout(std140) uniform Emitter {
     float drag;
     float angularDrag;
     float spawnDuration;
-    float spawnSize;
+    float spawnShape;
 
     float decayMode;
     float decayDuration;
     float omega0;
-    // padding byte
+    float spawnDistribution;
 
     vec4 decayBezier;
 
@@ -55,7 +55,8 @@ layout(std140) uniform Emitter {
 
     vec2 atlasOffset;
     float randomStartRotation;
-    // padding byte
+    // padding float (align vec2)
+    vec2 spawnRotation;
 
     vec3 atlasSweepOptions;
     // padding byte
@@ -78,6 +79,9 @@ layout(std140) uniform Emitter {
     float attackDuration;
 
     vec4 attackBezier;
+
+    vec3 spawnExtents;
+    // padding byte
 };
 
 uniform sampler2D uParticleTexture;

@@ -4,6 +4,57 @@ export type EmitterOrientation = 'billboard' | 'free';
 
 export type EnvelopeMode = 'none' | 'size' | 'opacity';
 
+export type SpawnShape = 'ellipse' | 'rectangle' | 'line';
+export type SpawnDistribution = 'velocity-biased' | 'edge' | 'random';
+
+export interface SpawnAreaEllipse {
+  shape: 'ellipse';
+  /** Semi-axis along X in **pixels** (radius). */
+  rx: number;
+  /** Semi-axis along Y in **pixels** (radius). */
+  ry: number;
+  /** Optional semi-axis along Z in **pixels** (3D ellipsoid radius). @default 0 */
+  rz?: number;
+  /** Rotation in **radians** around the Z axis (counter-clockwise). @default 0 */
+  rotation?: number;
+  /** Placement mode on/in the ellipse. @default 'velocity-biased' */
+  distribution?: SpawnDistribution;
+}
+
+export interface SpawnAreaRectangle {
+  shape: 'rectangle';
+  /** Full width along X in **pixels**. */
+  width: number;
+  /** Full height along Y in **pixels**. */
+  height: number;
+  /** Optional full depth along Z in **pixels** (3D box). @default 0 */
+  depth?: number;
+  /** Rotation in **radians** around the Z axis (counter-clockwise). @default 0 */
+  rotation?: number;
+  /** Placement mode on/in the rectangle/box. @default 'velocity-biased' */
+  distribution?: SpawnDistribution;
+}
+
+export interface SpawnAreaLine {
+  shape: 'line';
+  /** Total length of the line segment in **pixels** (centered on `origin`). */
+  length: number;
+  /** Rotation angle in **radians** around the Z axis (`0` = horizontal, counter-clockwise). @default 0 */
+  rotation?: number;
+  /** Placement mode along the line. @default 'velocity-biased' */
+  distribution?: SpawnDistribution;
+}
+
+export type SpawnArea = SpawnAreaEllipse | SpawnAreaRectangle | SpawnAreaLine;
+
+/** Normalized spawn representation with half-extents ready for the GPU UBO. */
+export interface SpawnAreaProcessed {
+  shape: SpawnShape;
+  distribution: SpawnDistribution;
+  extents: { x: number; y: number; z: number };
+  rotation: number;
+}
+
 /** Shared shape for attack (fade-in) and decay (fade-out) envelopes. */
 export interface ParticleEnvelope {
   mode: EnvelopeMode;
@@ -113,9 +164,16 @@ export interface ParticleBatchOptions {
    */
   decay?: ParticleEnvelope;
   /**
-   * Diameter of a spawn area in **pixels**.
-   * */
-  spawnSize: number;
+   * Radius of a spherical/circular velocity-biased spawn area in **pixels** (backwards-compatible shorthand for `spawnArea`).
+   * Ignored when `spawnArea` is provided.
+   * @default 0
+   */
+  spawnSize?: number;
+  /**
+   * Configurable spawn origin shape (`ellipse`, `rectangle`, or `line`) with optional 3D depth, rotation, and distribution mode.
+   * Takes precedence over `spawnSize` when provided.
+   */
+  spawnArea?: SpawnArea;
   /**
    * Phong-style material. When emitter has a texture, Ka and Kd are taken from the texture; Ks and Ns are always from the batch.
    * Values in [0, 1] per channel; Ns (shininess) typically 1–500.
@@ -141,7 +199,7 @@ export interface ParticleBatchOptions {
   swayTimeScale?: number;
 }
 
-export interface ParticleBatchProcessed extends ParticleBatchOptions {
+export interface ParticleBatchProcessed extends Omit<ParticleBatchOptions, 'spawnArea'> {
   scale: { x: number; y: number; z: number };
   velocityBias: { x: number; y: number; z: number };
   velocitySpread: { x: number; y: number; z: number };
@@ -152,6 +210,8 @@ export interface ParticleBatchProcessed extends ParticleBatchOptions {
   };
   attack: ParticleEnvelope;
   decay: ParticleEnvelope;
+  spawnSize: number;
+  spawnArea: SpawnAreaProcessed;
   randomStartRotation: boolean;
   drag: number;
   angularDrag: number;

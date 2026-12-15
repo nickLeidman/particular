@@ -168,8 +168,21 @@ export interface ParticleBatchOptions {
     duration: number;
     bezier: { x1: number; y1: number; x2: number; y2: number };
   };
-  /** Diameter of the spawn disk in **pixels** */
-  spawnSize: number;
+  /**
+   * Radius of a spherical/circular velocity-biased spawn area in **pixels** (backwards-compatible shorthand for `spawnArea`).
+   * Ignored when `spawnArea` is provided.
+   * @default 0
+   */
+  spawnSize?: number;
+  /**
+   * Configurable spawn origin shape (`ellipse`, `rectangle`, or `line`) with optional 3D depth (`rz` / `depth`),
+   * Z-axis `rotation` (radians), and `distribution` (`'velocity-biased' | 'edge' | 'random'`, default `'velocity-biased'`).
+   * Takes precedence over `spawnSize` when provided.
+   */
+  spawnArea?:
+    | { shape: 'ellipse'; rx: number; ry: number; rz?: number; rotation?: number; distribution?: 'velocity-biased' | 'edge' | 'random' }
+    | { shape: 'rectangle'; width: number; height: number; depth?: number; rotation?: number; distribution?: 'velocity-biased' | 'edge' | 'random' }
+    | { shape: 'line'; length: number; rotation?: number; distribution?: 'velocity-biased' | 'edge' | 'random' };
   /**
    * Phong-style material. With a particle texture, Ka and Kd come from the texture; Ks and Ns always come from the batch.
    * RGB in [0, 1]; Ns (shininess) often in ~1–500.
