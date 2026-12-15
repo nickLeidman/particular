@@ -7,7 +7,7 @@
 
 precision highp float;
 
-in vec4 aPosition;
+in vec3 aPosition;
 in vec3 aNormal;
 in vec2 aTexcoord;
 
@@ -89,40 +89,27 @@ layout(std140) uniform Emitter {
     vec4 spawnRateNoiseParams;
 };
 
-uniform sampler2D uNoiseTexture;
 uniform sampler2D uSimplexTexture;
 uniform float uBillboard;
+uniform float uUseLighting;
 uniform float uPixelRatio;
 
-out vec4 vPosition;
 out vec3 vFragmentPosition;
 out vec3 vNormal;
-out vec3 vViewPosition;
-flat out float vBorn;
 flat out float vOpacityFactor;
-out float vColorSeed;
-out float vRipeness;
 out vec2 vTexCoords;
-out float vAge;
 
 const float PI = 3.14159265359;
-// Noise offsets: rotation 10,13-17; velocity 30,40,50; spawn 60-62; angular 100; size 110; age 120; rate gate 130; color 200
+// Noise offsets: rotation 10,13-17; velocity 30,40,50; spawn 60-62; angular 100; size 110; age 120; rate gate 130
 const float NOISE_SPIN_START_ANGLE = 10.0;
 const float NOISE_INITIAL_AXIS = 13.0;
 const float NOISE_INITIAL_ANGLE = 15.0;
 const float NOISE_SPIN_AXIS = 16.0;
 const float NOISE_SPAWN_RATE_GATE = 130.0;
 
-float noise2d(vec2 co, sampler2D sampler){
-    // Sample exact texels to avoid linear filtering bias.
-    vec2 wrapped = mod(co, 256.0);
-    ivec2 texel = ivec2(int(floor(wrapped.x)), int(floor(wrapped.y)));
-    return texelFetch(sampler, texel, 0).x;
-}
-
 float sampleNoise(float index, float offset) {
-    index += offset;
-    return noise2d(vec2(mod(index, 256.0), floor(index / 256.0)), uNoiseTexture);
+    uint seed = uint(index) * 1664525u ^ uint(offset) * 1013904223u;
+    return float(perlin1dHash(seed) & 0xffffu) * (1.0 / 65535.0);
 }
 
 float sampleNoiseNormalized(float index, float offset) {
@@ -135,6 +122,15 @@ vec3 randomUnitAxis(float index, float offset) {
     float z = sampleNoise(index, offset + 1.0) * 2.0 - 1.0;
     float rxy = sqrt(max(0.0, 1.0 - z * z));
     return vec3(rxy * cos(theta), rxy * sin(theta), z);
+}
+
+vec2 sweep(vec2 offset, float age, vec3 sweepOptions) {
+    float ageInSteps = age / sweepOptions.y;
+    float currentStep = floor(mod(ageInSteps, sweepOptions.z));
+    if (sweepOptions.x == 0.0) {
+        return vec2(offset.x + currentStep, offset.y);
+    }
+    return vec2(offset.x, offset.y + currentStep);
 }
 
 #include ../shaderFragments/spawn.glsl
@@ -176,7 +172,6 @@ void main() {
     // Early vertex cull for unborn, expired, or gracefully stopped particles (zero fragment cost).
     if (generation < 0.0 || age < 0.0 || age >= lifetime || (timeSinceStop >= 0.0 && age < timeSinceStop)) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-        vBorn = 0.0;
         return;
     }
 
@@ -202,7 +197,6 @@ void main() {
         float gate = sampleNoise(instanceIndex, effectiveHash + NOISE_SPAWN_RATE_GATE);
         if (gate > spawnProb) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-            vBorn = 0.0;
             return;
         }
     }
@@ -223,7 +217,6 @@ void main() {
 
     if (sizeF <= 0.0) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-        vBorn = 0.0;
         return;
     }
 
@@ -231,37 +224,54 @@ void main() {
     if (attackMode > 1.5) opacityF *= attackF;
     if (decayMode > 1.5) opacityF *= decayF;
 
-    float ageScale = sizeF;
+    if (opacityF <= 0.001) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+
     vOpacityFactor = opacityF;
     float sizeVariance = sampleNoise(instanceIndex, effectiveHash + 110.0) * 0.8 + 0.5;
-    vec3 sizeScale = vec3(size * particleScaleVec.x, size * particleScaleVec.y, size * particleScaleVec.z) * ageScale * sizeVariance;
-    mat4 scaleMatrix = scale(mat4(1.0), sizeScale);
+    vec3 sizeScale = vec3(size * particleScaleVec.x, size * particleScaleVec.y, size * particleScaleVec.z) * sizeF * sizeVariance;
 
-    /*Rotation*/
-    float startAngle = randomStartRotation > 0.5
+    /* Rotation */
+    float spinAngle = randomStartRotation > 0.5
         ? sampleNoiseNormalized(instanceIndex, effectiveHash + NOISE_SPIN_START_ANGLE) * 2.0 * PI
         : 0.0;
 
-    float angularVelocitySpawnDistribution = sampleNoise(instanceIndex, effectiveHash + 100.0) * 2.0 - 1.0;
-    float angularVelocityDirection = sign(angularVelocitySpawnDistribution);
-    float angularVelocityVarianceAmount = (abs(angularVelocitySpawnDistribution) * 2.0 - 1.0) * 0.5;
-
-    float angularVelocity = angularVelocityDirection * (omega0 + omega0 * angularVelocityVarianceAmount);
-    float spinAngle = rotateInFluid(startAngle, angularVelocity, 0.0, age, angularDrag);
-
-    mat4 rotationMatrixFree = mat4(1.0);
-    if (uBillboard < 0.5) {
-        vec3 initialAxis = randomUnitAxis(instanceIndex, effectiveHash + NOISE_INITIAL_AXIS);
-        float initialAngle = sampleNoise(instanceIndex, effectiveHash + NOISE_INITIAL_ANGLE) * 2.0 * PI;
-        mat4 rotationInitial = rotate(mat4(1.0), initialAngle, initialAxis);
-        vec3 spinAxis = randomUnitAxis(instanceIndex, effectiveHash + NOISE_SPIN_AXIS);
-        mat4 rotationSpin = rotate(mat4(1.0), spinAngle, spinAxis);
-        rotationMatrixFree = rotationSpin * rotationInitial;
+    if (omega0 != 0.0) {
+        float angularVelocitySpawnDistribution = sampleNoise(instanceIndex, effectiveHash + 100.0) * 2.0 - 1.0;
+        float angularVelocityDirection = sign(angularVelocitySpawnDistribution);
+        float angularVelocityVarianceAmount = (abs(angularVelocitySpawnDistribution) * 2.0 - 1.0) * 0.5;
+        float angularVelocity = angularVelocityDirection * (omega0 + omega0 * angularVelocityVarianceAmount);
+        spinAngle = rotateInFluid(spinAngle, angularVelocity, 0.0, age, angularDrag);
     }
 
-    mat3 billboardRotation = transpose(mat3(view));
-    mat4 rotationMatrixBillboard = mat4(billboardRotation) * rotate(mat4(1.0), spinAngle, vec3(0.0, 0.0, 1.0));
-    mat4 rotationMatrix = uBillboard > 0.5 ? rotationMatrixBillboard : rotationMatrixFree;
+    mat3 rotMat3;
+    if (uBillboard > 0.5) {
+        mat3 billboardRot = transpose(mat3(view));
+        if (spinAngle != 0.0) {
+            float c = cos(spinAngle);
+            float s = sin(spinAngle);
+            mat3 spinZ = mat3(
+                c,  s, 0.0,
+               -s,  c, 0.0,
+                0.0, 0.0, 1.0
+            );
+            rotMat3 = billboardRot * spinZ;
+        } else {
+            rotMat3 = billboardRot;
+        }
+    } else {
+        vec3 initialAxis = randomUnitAxis(instanceIndex, effectiveHash + NOISE_INITIAL_AXIS);
+        float initialAngle = sampleNoise(instanceIndex, effectiveHash + NOISE_INITIAL_ANGLE) * 2.0 * PI;
+        mat3 rotInit = rotate3(initialAngle, initialAxis);
+        if (spinAngle != 0.0) {
+            vec3 spinAxis = randomUnitAxis(instanceIndex, effectiveHash + NOISE_SPIN_AXIS);
+            rotMat3 = rotate3(spinAngle, spinAxis) * rotInit;
+        } else {
+            rotMat3 = rotInit;
+        }
+    }
 
     vec3 velocity = vec3(
         (sampleNoiseNormalized(instanceIndex, effectiveHash + 30.0) * velocitySpread.x + velocityBias.x) * v0.x,
@@ -279,10 +289,11 @@ void main() {
         effectiveHash
     );
 
-    vec3 baseDisplacement = displaceInFluid(velocity, gravity, age, drag);
+    vec3 baseDisplacement;
     vec3 sway = vec3(0.0);
     if (swayStrength > 0.0) {
-        vec3 currentVel = velocityInFluid(velocity, gravity, age, drag);
+        vec3 currentVel;
+        displaceAndVelocityInFluid(velocity, gravity, age, drag, baseDisplacement, currentVel);
         float vLen = length(currentVel);
         if (vLen > 1e-6) {
             vec3 Z = currentVel / vLen;
@@ -298,26 +309,25 @@ void main() {
             float nY = texture(uSimplexTexture, vec2(u + 0.5, v)).r * 2.0 - 1.0;
             sway = swayStrength * (nX * X + nY * Y);
         }
+    } else {
+        baseDisplacement = displaceInFluid(velocity, gravity, age, drag);
     }
     vec3 totalDisplacement = baseDisplacement + sway;
 
-    // Rotation then scale: scale is applied in particle local space (correct for non-uniform scale)
-    mat4 model = translate(translate(world, totalDisplacement), spawnDisplacement) * rotationMatrix * scaleMatrix;
+    // Scale in particle local space, rotate, translate, then scale logical (CSS) -> physical pixels.
+    vec3 particleOrigin = world[3].xyz + totalDisplacement + spawnDisplacement;
+    vec3 worldPos = (rotMat3 * (aPosition * sizeScale) + particleOrigin) * uPixelRatio;
+    gl_Position = projection * view * vec4(worldPos, 1.0);
 
-    // Scale from logical (CSS) pixels to physical pixels in one place; physics unchanged
-    mat4 modelScaled = scale(mat4(1.0), vec3(uPixelRatio, uPixelRatio, uPixelRatio)) * model;
+    if (uUseLighting > 0.5) {
+        vFragmentPosition = worldPos;
+        // rotMat3 is orthonormal and sizeScale is positive; normal matrix of (R * S) is R * inv(S).
+        vNormal = rotMat3 * (aNormal / max(sizeScale, vec3(1e-6)));
+    }
 
-    vFragmentPosition = vec3(modelScaled * aPosition);
-
-    vec4 newPosition = projection * view * modelScaled * aPosition;
-    gl_Position = newPosition;
-
-    vColorSeed = sampleNoiseNormalized(instanceIndex, effectiveHash + 200.0);
-    vRipeness = clamp(age / (lifetime / 16.0), 0.7, 1.0);
-    vBorn = 1.0;
-    vTexCoords = aTexcoord;
-    vAge = age;
-    vPosition = aPosition;
-    vNormal = mat3(transpose(inverse(model))) * aNormal;
-    vViewPosition = viewPosition;
+    vec2 atlasOff = (atlasSweepOptions.z != 0.0 && atlasSweepOptions.y > 0.0)
+        ? sweep(atlasOffset, age, atlasSweepOptions)
+        : atlasOffset;
+    vec2 atlasStep = 1.0 / atlasSize;
+    vTexCoords = aTexcoord * atlasStep + atlasOff * atlasStep;
 }

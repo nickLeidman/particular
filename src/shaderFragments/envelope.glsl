@@ -20,13 +20,16 @@ float cubicBezierDerivative(float t, float a, float b) {
 
 float solveBezierT(float x, vec4 bez) {
     float t = clamp(x, 0.0, 1.0);
-    for (int i = 0; i < 8; i++) {
-        float bx = cubicBezierX(t, bez);
+    for (int i = 0; i < 5; i++) {
+        float err = cubicBezierX(t, bez) - x;
+        if (abs(err) < 1e-4) {
+            break;
+        }
         float dx = cubicBezierDerivative(t, bez.x, bez.z);
         if (abs(dx) < 1e-6) {
             break;
         }
-        t -= (bx - x) / dx;
+        t -= err / dx;
         t = clamp(t, 0.0, 1.0);
     }
     return t;

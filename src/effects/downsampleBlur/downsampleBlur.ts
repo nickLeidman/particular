@@ -8,13 +8,19 @@ export class DownsampleBlur {
   private intermidiateFrameBuffer: WebGLFramebuffer;
 
   constructor(private engine: Engine) {
+    const gl = this.engine.gl;
     this.program = this.engine.createProgramFromShaders(quadVertexShader, downsampleBlurFragmentShader);
+    gl.useProgram(this.program);
+    const uTextureLocation = gl.getUniformLocation(this.program, 'uTexture');
+    if (uTextureLocation !== null) {
+      gl.uniform1i(uTextureLocation, 0);
+    }
 
-    this.intermidiateFrameTexture = this.engine.gl.createTexture();
+    this.intermidiateFrameTexture = gl.createTexture();
     if (!this.intermidiateFrameTexture) {
       throw new Error('Failed to create texture buffer');
     }
-    this.intermidiateFrameBuffer = this.engine.gl.createFramebuffer();
+    this.intermidiateFrameBuffer = gl.createFramebuffer();
   }
 
   setTextureSize(size: { x: number; y: number }) {
@@ -42,7 +48,6 @@ export class DownsampleBlur {
     /* bind texture to be able to sample it in fragment shader */
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, inputTexture);
-    gl.uniform1i(gl.getUniformLocation(this.program, 'uTexture'), 0);
 
     this.engine.drawQuad();
 
@@ -54,7 +59,6 @@ export class DownsampleBlur {
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.intermidiateFrameTexture);
-    gl.uniform1i(gl.getUniformLocation(this.program, 'uTexture'), 0);
 
     this.engine.drawQuad();
     gl.bindTexture(gl.TEXTURE_2D, null);

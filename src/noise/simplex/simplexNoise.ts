@@ -22,7 +22,7 @@ export class SimplexNoise {
   private readonly program: WebGLProgram;
   private readonly texture: WebGLTexture;
   private readonly framebuffer: WebGLFramebuffer;
-  private readonly quadRenderer: QuadRenderer;
+  private quadRenderer: QuadRenderer | null = null;
   private readonly uScaleLoc: WebGLUniformLocation;
   private readonly uPeriodLoc: WebGLUniformLocation;
 
@@ -50,8 +50,6 @@ export class SimplexNoise {
     this.uScaleLoc = uScaleLoc;
     this.uPeriodLoc = uPeriodLoc;
 
-    this.quadRenderer = new QuadRenderer(this.engine);
-
     this.texture = this.engine.gl.createTexture();
     if (!this.texture) {
       throw new Error('SimplexNoise: failed to create texture');
@@ -63,12 +61,12 @@ export class SimplexNoise {
     }
   }
 
-  /** Renders noise into the texture and returns it. Texture is REPEAT and RGBA (red only for now). */
+  /** Renders noise into the texture and returns it. Texture is REPEAT and R8 (red channel). */
   render(): WebGLTexture {
     const gl = this.engine.gl;
 
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this._width, this._height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, this._width, this._height, 0, gl.RED, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
@@ -94,7 +92,24 @@ export class SimplexNoise {
    * Call render() at least once first. Use with engine.attachOverlay(() => simplex.draw()) for preview.
    */
   draw(): void {
+    if (!this.quadRenderer) {
+      this.quadRenderer = new QuadRenderer(this.engine);
+    }
     this.quadRenderer.draw(this.texture);
+  }
+
+  /** Release GPU resources owned by this noise generator. Pass `{ keepTexture: true }` to retain the rendered texture. */
+  dispose(options?: { keepTexture?: boolean }): void {
+    const gl = this.engine.gl;
+    gl.deleteProgram(this.program);
+    gl.deleteFramebuffer(this.framebuffer);
+    if (!options?.keepTexture) {
+      gl.deleteTexture(this.texture);
+    }
+    if (this.quadRenderer) {
+      this.quadRenderer.dispose();
+      this.quadRenderer = null;
+    }
   }
 
   get width(): number {

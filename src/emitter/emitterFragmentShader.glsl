@@ -2,16 +2,16 @@
 
 precision highp float;
 
-in float vColorSeed;
-in vec4 vPosition;
 in vec2 vTexCoords;
 in vec3 vFragmentPosition;
 in vec3 vNormal;
-in vec3 vViewPosition;
-flat in float vBorn;
 flat in float vOpacityFactor;
-in float vRipeness;
-in float vAge;
+
+layout(std140) uniform Camera {
+    mat4 projection;
+    mat4 view;
+    vec3 viewPosition;
+};
 
 layout(std140) uniform Lighting {
     vec3 lightPosition;
@@ -94,31 +94,16 @@ uniform float uUseTexture;
 
 out vec4 outColor;
 
-vec2 sweep(vec2 atlasOffset, float age, vec3 atlasSweepOptions) {
-    float ageInSteps = age / atlasSweepOptions.y;
-    float currentStep = floor(mod(ageInSteps, atlasSweepOptions.z));
-    if (atlasSweepOptions.x == 0.0) {
-        return vec2(atlasOffset.x + currentStep, atlasOffset.y);
-    } else {
-        return vec2(atlasOffset.x, atlasOffset.y + currentStep);
-    }
-}
-
 void main() {
-    if (vBorn < 1.0) {
-        discard;
+    vec3 Ka_eff = Ka;
+    vec3 Kd_eff = Kd;
+    float outAlpha = 1.0;
+    if (uUseTexture > 0.5) {
+        vec4 texColor = texture(uParticleTexture, vTexCoords);
+        Ka_eff = texColor.rgb;
+        Kd_eff = texColor.rgb;
+        outAlpha = texColor.a;
     }
-
-    vec2 offset = atlasSweepOptions.z != 0.0 ? sweep(atlasOffset, vAge, atlasSweepOptions) : atlasOffset;
-    vec2 atlasStep = 1.0 / atlasSize;
-    vec2 normalizedOffset = offset * atlasStep;
-    vec2 atlasCoords = vTexCoords * atlasStep + normalizedOffset;
-
-    vec4 texColor = texture(uParticleTexture, atlasCoords);
-    bool useTexture = uUseTexture > 0.5;
-    vec3 Ka_eff = useTexture ? texColor.rgb : Ka;
-    vec3 Kd_eff = useTexture ? texColor.rgb : Kd;
-    float outAlpha = useTexture ? texColor.a : 1.0;
 
     vec3 result;
     if (uUseLighting > 0.5) {
@@ -128,10 +113,13 @@ void main() {
         vec3 ambientTerm = lightColor * Ka_eff;
         vec3 diffuseTerm = diff * lightColor * Kd_eff;
 
-        vec3 viewDirection = normalize(vViewPosition - vFragmentPosition);
-        vec3 reflectDirection = reflect(-lightDirection, normal);
-        float spec = pow(max(dot(viewDirection, reflectDirection), 0.0), Ns);
-        vec3 specularTerm = spec * lightColor * Ks;
+        vec3 specularTerm = vec3(0.0);
+        if (dot(Ks, Ks) > 0.0) {
+            vec3 viewDirection = normalize(viewPosition - vFragmentPosition);
+            vec3 reflectDirection = reflect(-lightDirection, normal);
+            float spec = pow(max(dot(viewDirection, reflectDirection), 0.0), Ns);
+            specularTerm = spec * lightColor * Ks;
+        }
 
         result = ambientTerm + diffuseTerm + specularTerm;
     } else {

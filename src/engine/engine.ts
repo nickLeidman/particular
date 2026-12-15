@@ -1,5 +1,6 @@
 import { BloomEffect, type BloomOptions } from '../effects/bloom/bloom';
 import { GpuTimer } from '../gpuTimer/gpuTimer';
+import { SimplexNoise } from '../noise/simplex/simplexNoise';
 import type { Scene } from '../scene/scene';
 import { Vec2 } from '../vec2';
 
@@ -34,6 +35,7 @@ export class Engine {
   private overlayCallbacks: (() => void)[] = [];
   private canvasDirty = false;
   private bloomEffect: BloomEffect;
+  private sharedSimplexTexture: WebGLTexture | null = null;
   timer: GpuTimer;
 
   private onBeforeDraw: (() => void) | undefined;
@@ -275,6 +277,16 @@ export class Engine {
   resetBlend() {
     this.gl.disable(this.gl.BLEND);
     this.gl.blendFunc(this.gl.ONE, this.gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  /** Returns a shared 256x256 tileable R8 Simplex noise texture, created lazily once per Engine. */
+  getSharedSimplexTexture(): WebGLTexture {
+    if (!this.sharedSimplexTexture) {
+      const simplex = new SimplexNoise(this, { width: 256, height: 256, scale: 0.04, period: 2 });
+      this.sharedSimplexTexture = simplex.render();
+      simplex.dispose({ keepTexture: true });
+    }
+    return this.sharedSimplexTexture;
   }
 
   /* Time */

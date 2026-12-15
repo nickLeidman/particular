@@ -1,14 +1,11 @@
 import { Engine } from '../engine/engine';
-import { Body } from '../entities';
+import { Body, type GeometryVAO } from '../entities';
 import { Entity } from '../entities/entity/entity';
-import { ObjectLoader } from '../loaders';
+import type { Geometry } from '../loaders/objectLoader/types';
 import { M4 } from '../m4';
-import { Noise } from '../noise/noise';
 import { normalizePerlin1D, PERLIN1D_PERIOD } from '../noise/perlin1d';
-import { SimplexNoise } from '../noise/simplex/simplexNoise';
 import emitterFragmentShader from './emitterFragmentShader.glsl';
 import emitterVertexShader from './emitterVertexShader.glsl';
-import plane from './plane.obj?raw';
 import type {
   BatchHandle,
   EmitterOptions,
@@ -161,22 +158,30 @@ export interface EmitterBatch {
   stopTime: number | null;
 }
 
+/** Built-in 4-vertex indexed quad matching plane.obj winding (CCW, +Z normal) and V-flipped UVs. */
+const DEFAULT_QUAD_GEOMETRIES: Geometry[] = [
+  {
+    material: 'default',
+    object: 'Plane',
+    groups: ['default'],
+    data: {
+      position: [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0],
+      normal: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+      texcoord: [0, 1, 1, 1, 1, 0, 0, 0],
+      indices: [0, 1, 2, 0, 2, 3],
+    },
+  },
+];
+
 export class Emitter extends Entity {
   private readonly particleBuffer: WebGLBuffer;
-  private readonly noise: WebGLTexture;
   private readonly simplexNoise: WebGLTexture;
   /** 1x1 white texture used when no particle texture is set (keeps sampler valid). */
   private readonly whiteTexture: WebGLTexture;
   private particleTexture?: WebGLTexture;
   private atlasLayout: { rows: number; columns: number };
-  private objects: {
-    vao: WebGLVertexArrayObject;
-    vertexCount: number;
-  }[];
+  private objects: GeometryVAO[];
 
-  private readonly uNoiseTexture: WebGLUniformLocation | null;
-  private readonly uSimplexTexture: WebGLUniformLocation | null;
-  private readonly uParticleTexture: WebGLUniformLocation | null;
   private readonly uBillboard: WebGLUniformLocation | null;
   private readonly uUseLighting: WebGLUniformLocation | null;
   private readonly uUseTexture: WebGLUniformLocation | null;
@@ -193,12 +198,7 @@ export class Emitter extends Entity {
     const gl = this.gl;
 
     this.atlasLayout = this.options.atlasLayout ?? { rows: 1, columns: 1 };
-
-    const noise = new Noise(engine, 256);
-    this.noise = noise.render();
-
-    const simplex = new SimplexNoise(engine, { width: 256, height: 256, scale: 0.04, period: 2 });
-    this.simplexNoise = simplex.render();
+    this.simplexNoise = engine.getSharedSimplexTexture();
 
     const whiteTex = gl.createTexture();
     if (!whiteTex) throw new Error('Failed to create whiteTexture');
@@ -219,16 +219,19 @@ export class Emitter extends Entity {
 
     this.particleTexture = options.texture;
 
-    this.uNoiseTexture = gl.getUniformLocation(this.program, 'uNoiseTexture');
-    this.uSimplexTexture = gl.getUniformLocation(this.program, 'uSimplexTexture');
-    this.uParticleTexture = gl.getUniformLocation(this.program, 'uParticleTexture');
+    // Bind constant sampler texture units once (uSimplexTexture -> 0, uParticleTexture -> 1).
+    gl.useProgram(this.program);
+    const uSimplexTexture = gl.getUniformLocation(this.program, 'uSimplexTexture');
+    if (uSimplexTexture !== null) gl.uniform1i(uSimplexTexture, 0);
+    const uParticleTexture = gl.getUniformLocation(this.program, 'uParticleTexture');
+    if (uParticleTexture !== null) gl.uniform1i(uParticleTexture, 1);
+
     this.uBillboard = gl.getUniformLocation(this.program, 'uBillboard');
     this.uUseLighting = gl.getUniformLocation(this.program, 'uUseLighting');
     this.uUseTexture = gl.getUniformLocation(this.program, 'uUseTexture');
     this.uPixelRatio = gl.getUniformLocation(this.program, 'uPixelRatio');
 
-    const geometries = options.modelGeometries?.length ? options.modelGeometries : new ObjectLoader().parseOBJ(plane).geometries;
-
+    const geometries = options.modelGeometries?.length ? options.modelGeometries : DEFAULT_QUAD_GEOMETRIES;
     this.objects = Body.createVAOs(engine, this.program, geometries).objects;
   }
 
@@ -537,36 +540,34 @@ export class Emitter extends Entity {
 
     const gl = this.engine.gl;
     gl.useProgram(this.program);
-    // bind noise texture
+
+    // Bind simplex noise for sway (unit 0) and particle texture (unit 1; 1x1 white fallback keeps sampler valid).
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.noise);
-    gl.uniform1i(this.uNoiseTexture, 0);
-
-    // bind simplex noise for sway (continuous tileable noise)
-    gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.simplexNoise);
-    if (this.uSimplexTexture !== null) gl.uniform1i(this.uSimplexTexture, 1);
 
-    // bind particle texture (1x1 white when none, so sampler is valid)
-    gl.activeTexture(gl.TEXTURE2);
+    gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.particleTexture ?? this.whiteTexture);
-    gl.uniform1i(this.uParticleTexture, 2);
 
     gl.uniform1f(this.uBillboard, this.options.orientation === 'billboard' ? 1.0 : 0.0);
     gl.uniform1f(this.uUseLighting, this.options.useLighting !== false ? 1.0 : 0.0);
+    gl.uniform1f(this.uUseTexture, this.particleTexture ? 1.0 : 0.0);
     if (this.uPixelRatio) gl.uniform1f(this.uPixelRatio, this.engine.pixelRatio);
 
     const useAlphaBlending = this.options.useAlphaBlending !== false;
-    const blendWasEnabled = gl.isEnabled(gl.BLEND);
-    const blendSrc = gl.getParameter(gl.BLEND_SRC_RGB);
-    const blendDst = gl.getParameter(gl.BLEND_DST_RGB);
-    const depthTestWasEnabled = gl.isEnabled(gl.DEPTH_TEST);
     if (useAlphaBlending) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.DEPTH_TEST);
     } else {
       gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+    }
+
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, Engine.BindingPoints.Emitter, this.particleBuffer);
+
+    const singleObject = this.objects.length === 1 ? this.objects[0] : null;
+    if (singleObject) {
+      gl.bindVertexArray(singleObject.vao);
     }
 
     for (let index = 0; index < this.batches.length; index++) {
@@ -617,28 +618,31 @@ export class Emitter extends Entity {
         data[UBO_INDEX_NOISE_BASE_PHASE] = 0;
       }
 
-      gl.uniform1f(this.uUseTexture, this.particleTexture ? 1.0 : 0.0);
-
-      gl.bindBufferBase(gl.UNIFORM_BUFFER, Engine.BindingPoints.Emitter, this.particleBuffer);
-      gl.bindBuffer(gl.UNIFORM_BUFFER, this.particleBuffer);
       gl.bufferData(gl.UNIFORM_BUFFER, data, gl.DYNAMIC_DRAW);
 
-      this.objects.forEach(({ vao, vertexCount }) => {
-        gl.bindVertexArray(vao);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, vertexCount, particleBatch.count);
-      });
+      if (singleObject) {
+        if (singleObject.indexCount > 0) {
+          gl.drawElementsInstanced(gl.TRIANGLES, singleObject.indexCount, singleObject.indexType, 0, particleBatch.count);
+        } else {
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, singleObject.vertexCount, particleBatch.count);
+        }
+      } else {
+        for (let j = 0; j < this.objects.length; j++) {
+          const obj = this.objects[j];
+          gl.bindVertexArray(obj.vao);
+          if (obj.indexCount > 0) {
+            gl.drawElementsInstanced(gl.TRIANGLES, obj.indexCount, obj.indexType, 0, particleBatch.count);
+          } else {
+            gl.drawArraysInstanced(gl.TRIANGLES, 0, obj.vertexCount, particleBatch.count);
+          }
+        }
+      }
     }
 
-    if (blendWasEnabled) {
-      gl.enable(gl.BLEND);
-      gl.blendFunc(blendSrc, blendDst);
-    } else {
-      gl.disable(gl.BLEND);
-    }
-    if (depthTestWasEnabled) {
+    gl.bindVertexArray(null);
+    if (useAlphaBlending) {
+      this.engine.resetBlend();
       gl.enable(gl.DEPTH_TEST);
-    } else {
-      gl.disable(gl.DEPTH_TEST);
     }
 
     gl.bindBuffer(gl.UNIFORM_BUFFER, null);

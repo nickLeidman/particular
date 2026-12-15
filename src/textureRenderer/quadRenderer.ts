@@ -1,10 +1,10 @@
-import type { Engine } from '../engine/engine';
 import qadVertexShader from '../commonShaders/quadVertexShader.glsl';
+import type { Engine } from '../engine/engine';
 import blurFragmentShader from './blurFragmentShader.glsl';
 import gaussianBlurFragmentShader from './gaussianBlurFragmentShader.glsl';
 import highPassFragmentShader from './highPassFragmentShader.glsl';
-import toneMappingFragmentShader from './toneMappingFragmentShader.glsl';
 import textureFragmentShader from './textureFragmentShader.glsl';
+import toneMappingFragmentShader from './toneMappingFragmentShader.glsl';
 
 export class QuadRenderer {
   readonly gl: WebGL2RenderingContext;
@@ -16,6 +16,12 @@ export class QuadRenderer {
   ) {
     this.gl = engine.gl;
     this.program = this.engine.createProgramFromShaders(qadVertexShader, shader);
+
+    this.gl.useProgram(this.program);
+    const uTextureLocation = this.gl.getUniformLocation(this.program, 'uTexture');
+    if (uTextureLocation !== null) {
+      this.gl.uniform1i(uTextureLocation, 0);
+    }
   }
 
   draw(texture: WebGLTexture) {
@@ -26,7 +32,6 @@ export class QuadRenderer {
     /* bind texture to be able to sample it in fragment shader */
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.uniform1i(gl.getUniformLocation(this.program, 'uTexture'), 0);
 
     this.preDraw();
 
@@ -39,36 +44,45 @@ export class QuadRenderer {
   preDraw(): void {
     // to be overridden
   }
+
+  dispose(): void {
+    this.gl.deleteProgram(this.program);
+  }
 }
 
 export class HighPassShader extends QuadRenderer {
   private readonly highPassThreshold: number;
+  private readonly uHighPassThresholdLocation: WebGLUniformLocation | null;
 
   constructor(engine: Engine, { highPassThreshold }: { highPassThreshold: number }) {
     super(engine, highPassFragmentShader);
     this.highPassThreshold = highPassThreshold;
+    this.uHighPassThresholdLocation = this.gl.getUniformLocation(this.program, 'uHighPassThreshold');
   }
 
   preDraw() {
-    const gl = this.engine.gl;
-
-    /* attach afloat uniform with high pass threshold */
-    gl.uniform1f(gl.getUniformLocation(this.program, 'uHighPassThreshold'), this.highPassThreshold);
+    if (this.uHighPassThresholdLocation !== null) {
+      /* attach float uniform with high pass threshold */
+      this.gl.uniform1f(this.uHighPassThresholdLocation, this.highPassThreshold);
+    }
   }
 }
 
 export class GaussianBlurShader extends QuadRenderer {
   private radius: number;
+  private readonly uBlurRadiusLocation: WebGLUniformLocation | null;
+
   constructor(engine: Engine, { radius }: { radius: number }) {
     super(engine, blurFragmentShader);
     this.radius = radius;
+    this.uBlurRadiusLocation = this.gl.getUniformLocation(this.program, 'uBlurRadius');
   }
 
   preDraw() {
-    const gl = this.engine.gl;
-
-    /* attach afloat uniform with blur radius */
-    gl.uniform1f(gl.getUniformLocation(this.program, 'uBlurRadius'), this.radius);
+    if (this.uBlurRadiusLocation !== null) {
+      /* attach float uniform with blur radius */
+      this.gl.uniform1f(this.uBlurRadiusLocation, this.radius);
+    }
   }
 }
 
