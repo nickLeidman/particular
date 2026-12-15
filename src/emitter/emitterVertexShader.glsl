@@ -322,7 +322,8 @@ void main() {
     if (uUseLighting > 0.5) {
         vFragmentPosition = worldPos;
         // rotMat3 is orthonormal and sizeScale is positive; normal matrix of (R * S) is R * inv(S).
-        vNormal = rotMat3 * (aNormal / max(sizeScale, vec3(1e-6)));
+        // Normalize in VS so mediump FS never sees FP16 underflow/overflow from extreme sizeScale.
+        vNormal = normalize(rotMat3 * (aNormal / max(sizeScale, vec3(1e-6))));
     }
 
     vec2 atlasOff = (atlasSweepOptions.z != 0.0 && atlasSweepOptions.y > 0.0)

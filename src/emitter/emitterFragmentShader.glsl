@@ -1,95 +1,97 @@
 #version 300 es
 
-precision highp float;
+precision mediump float;
 
-in vec2 vTexCoords;
-in vec3 vFragmentPosition;
+in highp vec2 vTexCoords;
+in highp vec3 vFragmentPosition;
 in vec3 vNormal;
 flat in float vOpacityFactor;
 
+// Shared with emitterVertexShader.glsl (precision highp float): member precisions must match per GLSL ES 3.00.
 layout(std140) uniform Camera {
-    mat4 projection;
-    mat4 view;
-    vec3 viewPosition;
+    highp mat4 projection;
+    highp mat4 view;
+    highp vec3 viewPosition;
 };
 
 layout(std140) uniform Lighting {
-    vec3 lightPosition;
+    highp vec3 lightPosition;
     vec3 lightColor;
 };
 
-// Layout must match Emitter block in emitterVertexShader.glsl (std140).
+// Layout and member precisions must match Emitter block in emitterVertexShader.glsl (std140).
 layout(std140) uniform Emitter {
-    mat4 world;
+    highp mat4 world;
 
-    float batchAge;
-    float batchHash;
-    float lifetime;
+    highp float batchAge;
+    highp float batchHash;
+    highp float lifetime;
     // padding byte
 
-    vec3 gravity;
+    highp vec3 gravity;
     // padding byte
 
-    vec3 v0;
+    highp vec3 v0;
     // padding
 
-    vec3 velocitySpread;
+    highp vec3 velocitySpread;
     // padding
 
-    vec3 velocityBias;
-    float size;
+    highp vec3 velocityBias;
+    highp float size;
 
-    float drag;
-    float angularDrag;
-    float spawnDuration;
-    float spawnShape;
+    highp float drag;
+    highp float angularDrag;
+    highp float spawnDuration;
+    highp float spawnShape;
 
-    float decayMode;
-    float decayDuration;
-    float omega0;
-    float spawnDistribution;
+    highp float decayMode;
+    highp float decayDuration;
+    highp float omega0;
+    highp float spawnDistribution;
 
-    vec4 decayBezier;
+    highp vec4 decayBezier;
 
-    vec2 atlasSize;
+    highp vec2 atlasSize;
 
-    vec2 atlasOffset;
-    float randomStartRotation;
+    highp vec2 atlasOffset;
+    highp float randomStartRotation;
     // padding float (align vec2)
-    vec2 spawnRotation;
+    highp vec2 spawnRotation;
 
-    vec3 atlasSweepOptions;
+    highp vec3 atlasSweepOptions;
     // padding byte
 
-    vec3 particleScaleVec;
+    highp vec3 particleScaleVec;
     // padding byte
 
-    vec3 Ka;
+    highp vec3 Ka;
     // padding byte
 
-    vec3 Kd;
+    highp vec3 Kd;
     // padding byte
 
-    vec3 Ks;
-    float Ns;
+    highp vec3 Ks;
+    highp float Ns;
 
-    float swayStrength;
-    float swayTimeScale;
-    float attackMode;
-    float attackDuration;
+    highp float swayStrength;
+    highp float swayTimeScale;
+    highp float attackMode;
+    highp float attackDuration;
 
-    vec4 attackBezier;
+    highp vec4 attackBezier;
 
-    vec3 spawnExtents;
+    highp vec3 spawnExtents;
     // padding byte (vec4 below aligns to 16 bytes)
 
-    vec4 persistentParams;
-    vec4 runtimeParams;
-    vec4 spawnRateNoiseParams;
+    highp vec4 persistentParams;
+    highp vec4 runtimeParams;
+    highp vec4 spawnRateNoiseParams;
 };
 
 uniform sampler2D uParticleTexture;
-uniform float uUseLighting;
+// Shared with emitterVertexShader.glsl: precision must match.
+uniform highp float uUseLighting;
 uniform float uUseTexture;
 
 out vec4 outColor;
@@ -114,11 +116,13 @@ void main() {
         vec3 diffuseTerm = diff * lightColor * Kd_eff;
 
         vec3 specularTerm = vec3(0.0);
-        if (dot(Ks, Ks) > 0.0) {
+        vec3 ks = Ks;
+        if (dot(ks, ks) > 0.0) {
             vec3 viewDirection = normalize(viewPosition - vFragmentPosition);
             vec3 reflectDirection = reflect(-lightDirection, normal);
-            float spec = pow(max(dot(viewDirection, reflectDirection), 0.0), Ns);
-            specularTerm = spec * lightColor * Ks;
+            float shininess = Ns;
+            float spec = pow(max(dot(viewDirection, reflectDirection), 0.0), shininess);
+            specularTerm = spec * lightColor * ks;
         }
 
         result = ambientTerm + diffuseTerm + specularTerm;

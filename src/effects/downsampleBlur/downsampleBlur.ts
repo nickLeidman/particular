@@ -3,11 +3,15 @@ import type { Engine } from '../../engine/engine';
 import downsampleBlurFragmentShader from './downsampleBlurFragmentShader.glsl';
 
 export class DownsampleBlur {
-  private program: WebGLProgram;
-  private intermidiateFrameTexture: WebGLTexture;
-  private intermidiateFrameBuffer: WebGLFramebuffer;
+  private readonly program: WebGLProgram;
+  private readonly uTexelSizeLocation: WebGLUniformLocation | null;
+  private readonly intermediateFrameTexture: WebGLTexture;
+  private readonly intermediateFrameBuffer: WebGLFramebuffer;
+  private allocatedWidth = 0;
+  private allocatedHeight = 0;
+  private disposed = false;
 
-  constructor(private engine: Engine) {
+  constructor(private readonly engine: Engine) {
     const gl = this.engine.gl;
     this.program = this.engine.createProgramFromShaders(quadVertexShader, downsampleBlurFragmentShader);
     gl.useProgram(this.program);
@@ -15,52 +19,89 @@ export class DownsampleBlur {
     if (uTextureLocation !== null) {
       gl.uniform1i(uTextureLocation, 0);
     }
+    this.uTexelSizeLocation = gl.getUniformLocation(this.program, 'uTexelSize');
 
-    this.intermidiateFrameTexture = gl.createTexture();
-    if (!this.intermidiateFrameTexture) {
+    const texture = gl.createTexture();
+    if (!texture) {
       throw new Error('Failed to create texture buffer');
     }
-    this.intermidiateFrameBuffer = gl.createFramebuffer();
+    this.intermediateFrameTexture = texture;
+
+    const framebuffer = gl.createFramebuffer();
+    if (!framebuffer) {
+      gl.deleteTexture(texture);
+      throw new Error('Failed to create downsample framebuffer');
+    }
+    this.intermediateFrameBuffer = framebuffer;
   }
 
   setTextureSize(size: { x: number; y: number }) {
-    const gl = this.engine.gl;
+    if (this.disposed) return;
+    const width = Math.max(1, Math.floor(size.x));
+    const height = Math.max(1, Math.floor(size.y));
+    if (width === this.allocatedWidth && height === this.allocatedHeight) {
+      return;
+    }
 
-    gl.bindTexture(gl.TEXTURE_2D, this.intermidiateFrameTexture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, size.x, size.y, 0, gl.RGBA, gl.FLOAT, null);
+    const gl = this.engine.gl;
+    const { internalFormat, format, type } = this.engine.sceneTextureFormat;
+
+    gl.bindTexture(gl.TEXTURE_2D, this.intermediateFrameTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    this.allocatedWidth = width;
+    this.allocatedHeight = height;
   }
 
   draw(inputTexture: WebGLTexture, outputTexture: WebGLTexture, outputFrameBuffer: WebGLFramebuffer) {
+    if (this.disposed) return;
     const gl = this.engine.gl;
+    const fullWidth = Math.max(1, this.engine.resolution.x);
+    const fullHeight = Math.max(1, this.engine.resolution.y);
+    const downWidth = Math.max(1, Math.floor(fullWidth / 10));
+    const downHeight = Math.max(1, Math.floor(fullHeight / 10));
+
+    this.setTextureSize({ x: downWidth, y: downHeight });
 
     gl.useProgram(this.program);
 
-    this.setTextureSize({ x: this.engine.resolution.x / 10, y: this.engine.resolution.y / 10 });
+    this.engine.attachRenderTarget(this.intermediateFrameTexture, this.intermediateFrameBuffer);
+    this.engine.setViewport(0, 0, downWidth, downHeight);
 
-    this.engine.attachRenderTarget(this.intermidiateFrameTexture, this.intermidiateFrameBuffer);
-
-    //set viewport to half size
-    this.engine.setViewport(0, 0, this.engine.resolution.x / 10, this.engine.resolution.y / 10);
-
-    /* bind texture to be able to sample it in fragment shader */
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, inputTexture);
+    if (this.uTexelSizeLocation !== null) {
+      gl.uniform2f(this.uTexelSizeLocation, 1 / fullWidth, 1 / fullHeight);
+    }
 
     this.engine.drawQuad();
 
-    /* unbind texture */
     this.engine.resetViewport();
-
-    // render output to screen
     this.engine.attachRenderTarget(outputTexture, outputFrameBuffer);
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.intermidiateFrameTexture);
+    gl.bindTexture(gl.TEXTURE_2D, this.intermediateFrameTexture);
+    if (this.uTexelSizeLocation !== null) {
+      gl.uniform2f(this.uTexelSizeLocation, 1 / downWidth, 1 / downHeight);
+    }
 
     this.engine.drawQuad();
     gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  /** Release GPU resources owned by DownsampleBlur. Idempotent. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const gl = this.engine.gl;
+    gl.deleteTexture(this.intermediateFrameTexture);
+    gl.deleteFramebuffer(this.intermediateFrameBuffer);
+    gl.deleteProgram(this.program);
+    this.allocatedWidth = 0;
+    this.allocatedHeight = 0;
   }
 }

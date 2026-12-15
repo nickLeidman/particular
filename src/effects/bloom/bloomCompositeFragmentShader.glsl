@@ -1,8 +1,8 @@
 #version 300 es
 
-precision highp float;
+precision mediump float;
 
-in vec2 vPosition;
+in highp vec2 vPosition;
 
 uniform sampler2D uSceneTexture;
 uniform sampler2D uBloomTexture;

@@ -44,6 +44,7 @@ export class Engine {
   readonly gl: WebGL2RenderingContext;
   readonly sceneTextureFormat: FrameTextureFormat;
   readonly bloomTextureFormat: FrameTextureFormat;
+  readonly uniformBufferOffsetAlignment: number;
 
   private scenes: Scene[] = [];
   public resolution: Vec2 = new Vec2(0, 0);
@@ -63,6 +64,7 @@ export class Engine {
   private depthRenderbuffer: WebGLRenderbuffer | null = null;
 
   private currentRenderTarget: 'A' | 'B' = 'A';
+  private activeFramebuffer: WebGLFramebuffer | null = null;
   private postProcessingPipeline: ((sourceTexture: WebGLTexture) => void)[] = [];
   private overlayCallbacks: (() => void)[] = [];
   private wasActiveLastFrame = false;
@@ -122,6 +124,9 @@ export class Engine {
       this.sceneTextureFormat = sdrFormat;
       this.bloomTextureFormat = sdrFormat;
     }
+
+    const uboAlignment = gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT) as number;
+    this.uniformBufferOffsetAlignment = Math.max(4, uboAlignment || 256);
 
     this.timer = new GpuTimer(this);
 
@@ -314,7 +319,7 @@ export class Engine {
   }
 
   drawQuad() {
-    this.gl.drawArrays(this.gl.TRIANGLES, 0, 6);
+    this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
   }
 
   clear() {
@@ -409,13 +414,19 @@ export class Engine {
 
   /* Context */
   attachRenderTarget(texture: WebGLTexture, framebuffer: WebGLFramebuffer | null) {
+    this.activeFramebuffer = framebuffer;
     this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, framebuffer);
     this.gl.framebufferTexture2D(this.gl.FRAMEBUFFER, this.gl.COLOR_ATTACHMENT0, this.gl.TEXTURE_2D, texture, 0);
   }
 
   resetRenderTarget() {
+    this.activeFramebuffer = null;
     this.gl.bindTexture(this.gl.TEXTURE_2D, null);
     this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
+  }
+
+  getActiveFramebuffer(): WebGLFramebuffer | null {
+    return this.activeFramebuffer;
   }
 
   resetBlend() {

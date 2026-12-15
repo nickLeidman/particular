@@ -16,7 +16,7 @@ The core design (stateless analytical physics in the vertex shader + instanced d
 | :--- | :--- | :--- | :--- | :--- |
 | **Batch 1** | **Completed** (`release/0.7.0`) | Emitter hot path & shaders (state readbacks, vertex ALU/VTFs, varyings, Early-Z, indexed geometry) | **Huge** — 2×–4× faster vertex & fragment throughput, zero per-frame GL readbacks | ~1–2 hrs |
 | **Batch 2** | **Completed** (`release/0.7.0`) | GPU memory leaks, lazy FBO/Bloom init, idle short-circuit, mobile float-FBO fallbacks | **High** — eliminates VRAM leaks on resize/camera/light updates, ~0% idle GPU, prevents mobile FBO crashes | ~1–1.5 hrs |
-| **Batch 3** | Pending | Bloom & post-processing bandwidth, `mediump` fragment shaders, UBO uploads, fullscreen triangle | **High** (when bloom/PP active) — 40%–60% faster bloom, half fragment ALU/registers on mobile | ~1–1.5 hrs |
+| **Batch 3** | **Completed** (`release/0.7.0`) | Bloom & post-processing bandwidth, `mediump` fragment shaders, UBO uploads, fullscreen triangle | **High** (when bloom/PP active) — 40%–60% faster bloom, half fragment ALU/registers on mobile | ~1–1.5 hrs |
 | **Batch 4** | Pending | Future scaling (shader variant specialization, Transform Feedback for high-poly 3D meshes) | **High** for 50k+ particles or complex OBJ meshes | Larger |
 
 ---
@@ -312,7 +312,9 @@ The core design (stateless analytical physics in the vertex shader + instanced d
 
 ---
 
-## Batch 3 — Bloom Bandwidth, `mediump`, UBO Ring & Post-Process Polish
+## Batch 3 — Bloom Bandwidth, `mediump`, UBO Ring & Post-Process Polish — ✅ Completed
+
+> **Status:** Completed in `release/0.7.0` (tasks 3.1–3.4 implemented and verified via library/demo builds, Biome checks, live demo rendering with Bloom `low`/`medium`/`high` + multi-batch emission, and a 9-check WebGL2 browser verification suite covering fullscreen triangle coverage, Bloom FP16 safety/resize/quality switching, 10-batch `bindBufferRange` UBO staging, `mediump` emitter lighting, expiring-batch early exit, separable `GaussianBlurShader` standalone & chained with Bloom, and `DownsampleBlur` zero-reallocation).
 
 ### 3.1 Fullscreen triangle (replace 6-vertex quad)
 

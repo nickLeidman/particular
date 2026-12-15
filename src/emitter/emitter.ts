@@ -22,6 +22,8 @@ import type {
 
 /** std140 Emitter block size in floats (includes padding, spawnExtents, persistence, and 1D Perlin spawn-rate noise). */
 const EMITTER_UBO_FLOAT_COUNT = 100;
+const EMITTER_UBO_BYTE_SIZE = EMITTER_UBO_FLOAT_COUNT * Float32Array.BYTES_PER_ELEMENT;
+const INITIAL_UBO_BATCH_CAPACITY = 4;
 const UBO_INDEX_BATCH_AGE = 16;
 const UBO_INDEX_BASE_GENERATION = 91;
 const UBO_INDEX_TIME_SINCE_STOP = 92;
@@ -175,6 +177,11 @@ const DEFAULT_QUAD_GEOMETRIES: Geometry[] = [
 
 export class Emitter extends Entity {
   private readonly particleBuffer: WebGLBuffer;
+  private readonly uboBatchStrideBytes: number;
+  private readonly uboBatchStrideFloats: number;
+  private uboCapacityBatches = 0;
+  private uboStaging = new Float32Array(0);
+  private readonly activeDrawBatches: EmitterBatch[] = [];
   private readonly simplexNoise: WebGLTexture;
   /** 1x1 white texture used when no particle texture is set (keeps sampler valid). */
   private readonly whiteTexture: WebGLTexture;
@@ -213,9 +220,13 @@ export class Emitter extends Entity {
       throw new Error('Failed to create particleBuffer');
     }
     this.particleBuffer = particleBuffer;
+    const rawAlign = Math.max(4, engine.uniformBufferOffsetAlignment);
+    const byteAlign = rawAlign % 4 === 0 ? rawAlign : rawAlign * 4;
+    this.uboBatchStrideBytes = Math.ceil(EMITTER_UBO_BYTE_SIZE / byteAlign) * byteAlign;
+    this.uboBatchStrideFloats = this.uboBatchStrideBytes / Float32Array.BYTES_PER_ELEMENT;
     gl.uniformBlockBinding(this.program, gl.getUniformBlockIndex(this.program, 'Emitter'), Engine.BindingPoints.Emitter);
-    gl.bindBufferBase(gl.UNIFORM_BUFFER, Engine.BindingPoints.Emitter, this.particleBuffer);
-    gl.bufferData(gl.UNIFORM_BUFFER, EMITTER_UBO_FLOAT_COUNT * Float32Array.BYTES_PER_ELEMENT, gl.DYNAMIC_DRAW);
+    this.ensureUboCapacity(INITIAL_UBO_BATCH_CAPACITY);
+    gl.bindBuffer(gl.UNIFORM_BUFFER, null);
 
     this.particleTexture = options.texture;
 
@@ -535,43 +546,26 @@ export class Emitter extends Entity {
     }
   }
 
+  private ensureUboCapacity(batchCount: number): void {
+    if (batchCount <= this.uboCapacityBatches) return;
+    let nextCapacity = Math.max(INITIAL_UBO_BATCH_CAPACITY, this.uboCapacityBatches);
+    while (nextCapacity < batchCount) {
+      nextCapacity *= 2;
+    }
+    this.uboStaging = new Float32Array(nextCapacity * this.uboBatchStrideFloats);
+    this.gl.bindBuffer(this.gl.UNIFORM_BUFFER, this.particleBuffer);
+    this.gl.bufferData(this.gl.UNIFORM_BUFFER, this.uboStaging.byteLength, this.gl.DYNAMIC_DRAW);
+    this.uboCapacityBatches = nextCapacity;
+  }
+
   draw(time: number) {
     if (this.batches.length === 0) return;
 
-    const gl = this.engine.gl;
-    gl.useProgram(this.program);
-
-    // Bind simplex noise for sway (unit 0) and particle texture (unit 1; 1x1 white fallback keeps sampler valid).
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.simplexNoise);
-
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.particleTexture ?? this.whiteTexture);
-
-    gl.uniform1f(this.uBillboard, this.options.orientation === 'billboard' ? 1.0 : 0.0);
-    gl.uniform1f(this.uUseLighting, this.options.useLighting !== false ? 1.0 : 0.0);
-    gl.uniform1f(this.uUseTexture, this.particleTexture ? 1.0 : 0.0);
-    if (this.uPixelRatio) gl.uniform1f(this.uPixelRatio, this.engine.pixelRatio);
-
-    const useAlphaBlending = this.options.useAlphaBlending !== false;
-    if (useAlphaBlending) {
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.disable(gl.DEPTH_TEST);
-    } else {
-      gl.disable(gl.BLEND);
-      gl.enable(gl.DEPTH_TEST);
-    }
-
-    gl.bindBufferBase(gl.UNIFORM_BUFFER, Engine.BindingPoints.Emitter, this.particleBuffer);
-
-    const singleObject = this.objects.length === 1 ? this.objects[0] : null;
-    if (singleObject) {
-      gl.bindVertexArray(singleObject.vao);
-    }
-
+    // Pass 1: Cull expired batches and update live batch timing before touching GL state.
+    this.activeDrawBatches.length = 0;
     for (let index = 0; index < this.batches.length; index++) {
-      const { particleBatch, startTime, stopTime, data } = this.batches[index];
+      const batch = this.batches[index];
+      const { particleBatch, startTime, stopTime, data } = batch;
       const lifeTime = particleBatch.lifeTime;
       const elapsedMs = time - startTime;
 
@@ -618,7 +612,62 @@ export class Emitter extends Entity {
         data[UBO_INDEX_NOISE_BASE_PHASE] = 0;
       }
 
-      gl.bufferData(gl.UNIFORM_BUFFER, data, gl.DYNAMIC_DRAW);
+      this.activeDrawBatches.push(batch);
+    }
+
+    const drawCount = this.activeDrawBatches.length;
+    if (drawCount === 0) return;
+
+    const gl = this.engine.gl;
+
+    // Pass 2: Pack all active batches into one aligned staging range and upload once (avoids mid-frame UBO stalls).
+    this.ensureUboCapacity(drawCount);
+    for (let i = 0; i < drawCount; i++) {
+      this.uboStaging.set(this.activeDrawBatches[i].data, i * this.uboBatchStrideFloats);
+    }
+    const uploadFloatCount = (drawCount - 1) * this.uboBatchStrideFloats + EMITTER_UBO_FLOAT_COUNT;
+    gl.bindBuffer(gl.UNIFORM_BUFFER, this.particleBuffer);
+    gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.uboStaging, 0, uploadFloatCount);
+
+    // Pass 3: Bind emitter pipeline state and issue instanced draws per batch via bindBufferRange.
+    gl.useProgram(this.program);
+
+    // Bind simplex noise for sway (unit 0) and particle texture (unit 1; 1x1 white fallback keeps sampler valid).
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.simplexNoise);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.particleTexture ?? this.whiteTexture);
+
+    gl.uniform1f(this.uBillboard, this.options.orientation === 'billboard' ? 1.0 : 0.0);
+    gl.uniform1f(this.uUseLighting, this.options.useLighting !== false ? 1.0 : 0.0);
+    gl.uniform1f(this.uUseTexture, this.particleTexture ? 1.0 : 0.0);
+    if (this.uPixelRatio) gl.uniform1f(this.uPixelRatio, this.engine.pixelRatio);
+
+    const useAlphaBlending = this.options.useAlphaBlending !== false;
+    if (useAlphaBlending) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.DEPTH_TEST);
+    } else {
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+    }
+
+    const singleObject = this.objects.length === 1 ? this.objects[0] : null;
+    if (singleObject) {
+      gl.bindVertexArray(singleObject.vao);
+    }
+
+    for (let i = 0; i < drawCount; i++) {
+      const { particleBatch } = this.activeDrawBatches[i];
+      gl.bindBufferRange(
+        gl.UNIFORM_BUFFER,
+        Engine.BindingPoints.Emitter,
+        this.particleBuffer,
+        i * this.uboBatchStrideBytes,
+        EMITTER_UBO_BYTE_SIZE,
+      );
 
       if (singleObject) {
         if (singleObject.indexCount > 0) {
@@ -639,6 +688,7 @@ export class Emitter extends Entity {
       }
     }
 
+    this.activeDrawBatches.length = 0;
     gl.bindVertexArray(null);
     if (useAlphaBlending) {
       this.engine.resetBlend();
@@ -655,6 +705,9 @@ export class Emitter extends Entity {
   override dispose(): void {
     if (this.disposed) return;
     this.batches.length = 0;
+    this.activeDrawBatches.length = 0;
+    this.uboStaging = new Float32Array(0);
+    this.uboCapacityBatches = 0;
     this.gl.deleteBuffer(this.particleBuffer);
     this.gl.deleteTexture(this.whiteTexture);
     Body.disposeVAOs(this.gl, this.objects);
