@@ -510,6 +510,11 @@ export class Emitter extends Entity {
     return this.batches.length > 0;
   }
 
+  /** Readonly view of active particle batches (zero-allocation; used e.g. by debug overlays). */
+  getBatches(): readonly EmitterBatch[] {
+    return this.batches;
+  }
+
   /** Remove and return all batches (e.g. before replacing this emitter). */
   takeBatches(): EmitterBatch[] {
     const b = this.batches;

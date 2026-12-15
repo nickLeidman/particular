@@ -34,6 +34,8 @@ export type TweakpaneUiContext = {
   onClearCustomObject?: () => void;
   /** Toggle debug overlay (e.g. noise preview). */
   setNoisePreviewVisible?: (visible: boolean) => void;
+  /** Toggle debug overlay rendering emitter centers and spawn area outlines. */
+  setDebugGeometryVisible?: (visible: boolean) => void;
   /** Apply workspace background color (and keep image if any). */
   applyWorkspace?: () => void;
   onLoadWorkspaceBackground?: (file: File) => void;

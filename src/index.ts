@@ -1,3 +1,4 @@
+export * from './debug';
 export * from './emitter';
 export * from './engine/engine';
 export * from './entities';

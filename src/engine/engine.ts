@@ -1,5 +1,5 @@
-import { GpuTimer } from '../gpuTimer/gpuTimer';
 import { BloomEffect, type BloomOptions } from '../effects/bloom/bloom';
+import { GpuTimer } from '../gpuTimer/gpuTimer';
 import type { Scene } from '../scene/scene';
 import { Vec2 } from '../vec2';
 
@@ -32,6 +32,7 @@ export class Engine {
   private currentRenderTarget: 'A' | 'B' = 'A';
   private postProcessingPipeline: ((sourceTexture: WebGLTexture) => void)[] = [];
   private overlayCallbacks: (() => void)[] = [];
+  private canvasDirty = false;
   private bloomEffect: BloomEffect;
   timer: GpuTimer;
 
@@ -98,9 +99,12 @@ export class Engine {
       this.resetRenderTarget();
     }
 
-    // Clear only when at least one scene has content to draw (avoids full-screen clear when idle).
-    if (this.scenes.some((s) => s.hasActiveContent())) {
+    // Clear when there is active content/overlays, or once on the transition to idle so stale frames don't linger.
+    const hasSceneContent = this.scenes.some((s) => s.hasActiveContent());
+    const hasOverlays = this.overlayCallbacks.length > 0;
+    if (hasSceneContent || hasOverlays || this.canvasDirty) {
       this.clear();
+      this.canvasDirty = hasSceneContent || hasOverlays;
     }
 
     this.gl.enable(this.gl.DEPTH_TEST);

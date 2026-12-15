@@ -140,6 +140,7 @@ uiContext.onClearCustomObject = () => {
   });
 };
 uiContext.setNoisePreviewVisible = app.setNoisePreviewVisible;
+uiContext.setDebugGeometryVisible = app.setDebugGeometryVisible;
 
 uiContext.applyWorkspace = applyWorkspace;
 uiContext.onLoadWorkspaceBackground = (file: File) => {

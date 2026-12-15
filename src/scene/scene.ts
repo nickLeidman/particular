@@ -1,7 +1,7 @@
 import type { Entity } from '../entities/entity/entity';
-import { Light } from './light';
 import type { Vec3 } from '../vec3';
 import type { Camera } from './camera';
+import { Light } from './light';
 
 export { Light } from './light';
 
@@ -49,6 +49,11 @@ export class Scene {
   remove(entity: Entity) {
     const i = this.entities.indexOf(entity);
     if (i !== -1) this.entities.splice(i, 1);
+  }
+
+  /** Readonly view of entities currently registered in this scene. */
+  getEntities(): readonly Entity[] {
+    return this.entities;
   }
 
   /** True if any entity will draw this frame (e.g. emitter has batches). Used to clear only when needed. */

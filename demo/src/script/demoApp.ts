@@ -2,6 +2,7 @@ import {
   type BatchHandle,
   Camera,
   Emitter,
+  EmitterDebugOverlay,
   type EmitterOrientation,
   Engine,
   type Geometry,
@@ -41,6 +42,8 @@ export type DemoApp = {
   clearCustomObject: () => void;
   /** Toggle debug overlay that draws the simplex noise texture full-screen. */
   setNoisePreviewVisible: (visible: boolean) => void;
+  /** Toggle debug overlay that renders emitter centers and spawn area outlines. */
+  setDebugGeometryVisible: (visible: boolean) => void;
 };
 
 export function createDemoApp(container: HTMLDivElement, params: Params, frameTimeCallbacks: FrameTimeGraphCallbacks | null): DemoApp {
@@ -177,6 +180,12 @@ export function createDemoApp(container: HTMLDivElement, params: Params, frameTi
     }
   }
 
+  const debugOverlay = new EmitterDebugOverlay(engine, scene);
+  function setDebugGeometryVisible(visible: boolean) {
+    debugOverlay.setEnabled(visible);
+    engine.draw();
+  }
+
   function applyCamera() {
     scene.camera.setDistance(params.camera.distance);
     scene.camera.setType(params.camera.type);
@@ -201,5 +210,6 @@ export function createDemoApp(container: HTMLDivElement, params: Params, frameTi
     setCustomObjectFromBlob,
     clearCustomObject,
     setNoisePreviewVisible,
+    setDebugGeometryVisible,
   };
 }
