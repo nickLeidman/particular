@@ -77,9 +77,9 @@ export const createParticlePane = (
   bindings.push(
     particlePane.addBinding(params.particle, 'v0', {
       label: 'velocity (px/s)',
-      x: { min: 0, step: 100 },
-      y: { min: 0, step: 100 },
-      z: { min: 0, step: 100 },
+      x: { min: 0, step: 10 },
+      y: { min: 0, step: 10 },
+      z: { min: 0, step: 10 },
     }),
   );
   bindings.push(
@@ -113,9 +113,9 @@ export const createParticlePane = (
   bindings.push(
     particlePane.addBinding(params.particle, 'gravity', {
       label: 'gravity',
-      x: { step: 100 },
-      y: { step: 100 },
-      z: { step: 100 },
+      x: { step: 10 },
+      y: { step: 10 },
+      z: { step: 10 },
     }),
   );
   const spawnFolder = particlePane.addFolder({ title: 'Spawn', expanded: true });
