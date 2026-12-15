@@ -1,6 +1,6 @@
+import type { Engine } from '../engine/engine';
 import { M4 } from '../m4';
 import { Vec3 } from '../vec3';
-import type { Engine } from '../engine/engine';
 
 export class Camera {
   projection!: M4;
@@ -10,7 +10,7 @@ export class Camera {
   private onUpdateCallbacks: (() => void)[] = [];
 
   constructor(
-    private engine: Engine,
+    readonly engine: Engine,
     private type: 'orthographic' | 'perspective',
     private distance: number,
   ) {
@@ -47,7 +47,11 @@ export class Camera {
     this.update();
   }
 
-  onUpdate(callback: () => void) {
+  onUpdate(callback: () => void): () => void {
     this.onUpdateCallbacks.push(callback);
+    return () => {
+      const i = this.onUpdateCallbacks.indexOf(callback);
+      if (i !== -1) this.onUpdateCallbacks.splice(i, 1);
+    };
   }
 }

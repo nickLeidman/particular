@@ -115,6 +115,7 @@ export function createDemoApp(container: HTMLDivElement, params: Params, frameTi
   function recreateEmitter() {
     const batches = currentEmitter.takeBatches();
     scene.remove(currentEmitter);
+    currentEmitter.dispose();
     currentEmitter = createEmitter(params.emitter.orientation);
     currentEmitter.receiveBatches(batches);
     scene.add(currentEmitter);

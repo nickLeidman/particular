@@ -356,6 +356,7 @@ export class EmitterDebugOverlay {
     gl.bindVertexArray(gpu.vao);
 
     if (this.target instanceof Scene) {
+      this.target.bindUniformBuffers();
       const entities = this.target.getEntities();
       for (let i = 0; i < entities.length; i++) {
         const entity = entities[i];

@@ -1,16 +1,27 @@
 import { Engine } from '../../engine/engine';
-import type { Light } from '../../scene/light';
 import type { Camera } from '../../scene/camera';
+import type { Light } from '../../scene/light';
 
 export abstract class Entity {
   protected readonly gl: WebGL2RenderingContext;
   protected readonly engine: Engine;
   protected readonly program: WebGLProgram;
+  protected disposed = false;
 
   protected constructor(engine: Engine, program: WebGLProgram) {
     this.gl = engine.gl;
     this.engine = engine;
     this.program = program;
+
+    const cameraBlockIndex = this.gl.getUniformBlockIndex(program, 'Camera');
+    if (cameraBlockIndex !== this.gl.INVALID_INDEX) {
+      this.gl.uniformBlockBinding(program, cameraBlockIndex, Engine.BindingPoints.Camera);
+    }
+
+    const lightBlockIndex = this.gl.getUniformBlockIndex(program, 'Lighting');
+    if (lightBlockIndex !== this.gl.INVALID_INDEX) {
+      this.gl.uniformBlockBinding(program, lightBlockIndex, Engine.BindingPoints.Lighting);
+    }
   }
 
   abstract draw(time: number): void;
@@ -20,30 +31,15 @@ export abstract class Entity {
     return true;
   }
 
-  setup(camera: Camera, light: Light) {
-    const gl = this.gl;
-    gl.useProgram(this.program);
+  /** Optional lifecycle hook invoked when added to a scene or refreshed. Camera/Lighting UBOs are managed by Scene. */
+  setup(_camera: Camera, _light: Light): void {
+    // No-op by default; subclasses may override if they need camera/light references.
+  }
 
-    const cameraBuffer = gl.createBuffer();
-    if (!cameraBuffer) {
-      throw new Error('Failed to create buffer');
-    }
-    const cameraReference = gl.getUniformBlockIndex(this.program, 'Camera');
-    gl.uniformBlockBinding(this.program, cameraReference, Engine.BindingPoints.Camera);
-    gl.bindBufferBase(gl.UNIFORM_BUFFER, Engine.BindingPoints.Camera, cameraBuffer);
-    gl.bufferData(
-      gl.UNIFORM_BUFFER,
-      new Float32Array([...camera.projection.toData(), ...camera.view.toData(), ...camera.viewPosition.value, 0]),
-      gl.DYNAMIC_DRAW,
-    );
-
-    const lightBuffer = gl.createBuffer();
-    if (!lightBuffer) {
-      throw new Error('Failed to create buffer');
-    }
-    const lightReference = gl.getUniformBlockIndex(this.program, 'Lighting');
-    gl.uniformBlockBinding(this.program, lightReference, Engine.BindingPoints.Lighting);
-    gl.bindBufferBase(gl.UNIFORM_BUFFER, Engine.BindingPoints.Lighting, lightBuffer);
-    gl.bufferData(gl.UNIFORM_BUFFER, new Float32Array([...light.position.value, 0, ...light.color.value, 0]), gl.DYNAMIC_DRAW);
+  /** Release WebGL resources owned by this entity. Idempotent. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.gl.deleteProgram(this.program);
   }
 }

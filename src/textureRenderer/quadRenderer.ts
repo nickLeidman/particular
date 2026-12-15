@@ -9,6 +9,7 @@ import toneMappingFragmentShader from './toneMappingFragmentShader.glsl';
 export class QuadRenderer {
   readonly gl: WebGL2RenderingContext;
   readonly program: WebGLProgram;
+  private disposed = false;
 
   constructor(
     readonly engine: Engine,
@@ -25,6 +26,7 @@ export class QuadRenderer {
   }
 
   draw(texture: WebGLTexture) {
+    if (this.disposed) return;
     const gl = this.engine.gl;
 
     gl.useProgram(this.program);
@@ -46,6 +48,8 @@ export class QuadRenderer {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.gl.deleteProgram(this.program);
   }
 }

@@ -39,7 +39,11 @@ export class Light {
     }
   }
 
-  onUpdate(callback: () => void) {
+  onUpdate(callback: () => void): () => void {
     this.onUpdateCallbacks.push(callback);
+    return () => {
+      const i = this.onUpdateCallbacks.indexOf(callback);
+      if (i !== -1) this.onUpdateCallbacks.splice(i, 1);
+    };
   }
 }

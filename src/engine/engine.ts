@@ -1,4 +1,4 @@
-import { BloomEffect, type BloomOptions } from '../effects/bloom/bloom';
+import { BloomEffect, type BloomOptions, DEFAULT_BLOOM_OPTIONS, normalizeBloomOptions } from '../effects/bloom/bloom';
 import { GpuTimer } from '../gpuTimer/gpuTimer';
 import { SimplexNoise } from '../noise/simplex/simplexNoise';
 import type { Scene } from '../scene/scene';
@@ -6,9 +6,34 @@ import { Vec2 } from '../vec2';
 
 export type { BloomOptions, BloomQuality } from '../effects/bloom/bloom';
 
+export interface FrameTextureFormat {
+  readonly internalFormat: number;
+  readonly format: number;
+  readonly type: number;
+}
+
+export interface EngineOptions {
+  pixelRatio: number;
+  size: { x: number; y: number };
+  /** Enable WebGL default framebuffer antialiasing (MSAA). Defaults to false for low-end/mobile performance. */
+  antialias?: boolean;
+  /** Request a depth buffer on the default framebuffer and offscreen FBO. Defaults to true. */
+  depth?: boolean;
+  /** Optional cap on effective pixelRatio to limit fill-rate on high-DPI mobile screens. */
+  maxPixelRatio?: number;
+  beforeSetup?: (gl: WebGLRenderingContext) => void;
+  onBeforeDraw?: () => void;
+  onAfterDraw?: () => void;
+}
+
+export interface AnisotropyInfo {
+  readonly ext: EXT_texture_filter_anisotropic | null;
+  readonly maxAnisotropy: number;
+}
+
 /**
- * Particular is a class that represents an object to handle ad draw particle effects on the screen.
- *  */
+ * Particular is a class that represents an object to handle and draw particle effects on the screen.
+ */
 export class Engine {
   static BindingPoints = {
     Camera: 0,
@@ -17,25 +42,37 @@ export class Engine {
   };
 
   readonly gl: WebGL2RenderingContext;
+  readonly sceneTextureFormat: FrameTextureFormat;
+  readonly bloomTextureFormat: FrameTextureFormat;
+
   private scenes: Scene[] = [];
   public resolution: Vec2 = new Vec2(0, 0);
   public pixelRatio: number;
   public size: Vec2;
 
+  private readonly depthEnabled: boolean;
   private time = 0;
   private paused = true;
+  private rafId: number | null = null;
+  private disposed = false;
 
-  // Rendering
-  private textureA: WebGLTexture;
-  private textureB: WebGLTexture;
-  private buffer: WebGLFramebuffer;
+  // Lazy post-processing resources (only allocated when Bloom or custom post-processors are active)
+  private textureA: WebGLTexture | null = null;
+  private textureB: WebGLTexture | null = null;
+  private buffer: WebGLFramebuffer | null = null;
+  private depthRenderbuffer: WebGLRenderbuffer | null = null;
 
   private currentRenderTarget: 'A' | 'B' = 'A';
   private postProcessingPipeline: ((sourceTexture: WebGLTexture) => void)[] = [];
   private overlayCallbacks: (() => void)[] = [];
-  private canvasDirty = false;
-  private bloomEffect: BloomEffect;
+  private wasActiveLastFrame = false;
+  private bloomOptions: BloomOptions = { ...DEFAULT_BLOOM_OPTIONS };
+  private bloomEffect: BloomEffect | null = null;
   private sharedSimplexTexture: WebGLTexture | null = null;
+
+  private anisotropyChecked = false;
+  private anisotropyInfo: AnisotropyInfo = { ext: null, maxAnisotropy: 1 };
+
   timer: GpuTimer;
 
   private onBeforeDraw: (() => void) | undefined;
@@ -43,33 +80,55 @@ export class Engine {
 
   constructor(
     private canvas: HTMLCanvasElement | OffscreenCanvas,
-    options: {
-      pixelRatio: number;
-      size: { x: number; y: number };
-      beforeSetup?: (gl: WebGLRenderingContext) => void;
-      onBeforeDraw?: () => void;
-      onAfterDraw?: () => void;
-    },
+    options: EngineOptions,
   ) {
-    this.pixelRatio = options.pixelRatio;
+    this.pixelRatio =
+      options.maxPixelRatio !== undefined && options.maxPixelRatio > 0
+        ? Math.min(options.pixelRatio, options.maxPixelRatio)
+        : options.pixelRatio;
     this.size = new Vec2(options.size.x, options.size.y);
+    this.depthEnabled = options.depth ?? true;
     this.onBeforeDraw = options.onBeforeDraw;
     this.onAfterDraw = options.onAfterDraw;
 
     const gl = canvas.getContext('webgl2', {
       powerPreference: 'high-performance',
       premultipliedAlpha: true,
+      antialias: options.antialias ?? false,
+      depth: this.depthEnabled,
+      stencil: false,
     });
     if (!gl) {
       throw new Error('WebGL is not supported');
     }
     this.gl = gl;
-    gl.getExtension('EXT_color_buffer_float');
+
+    // Detect color-renderable floating-point FBO support once (avoids mobile FRAMEBUFFER_INCOMPLETE_ATTACHMENT).
+    const hasColorBufferFloat = Boolean(gl.getExtension('EXT_color_buffer_float'));
+    const hasColorBufferHalfFloat = !hasColorBufferFloat && Boolean(gl.getExtension('EXT_color_buffer_half_float'));
+    if (hasColorBufferFloat) {
+      this.sceneTextureFormat = { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT };
+      this.bloomTextureFormat = {
+        internalFormat: gl.R11F_G11F_B10F,
+        format: gl.RGB,
+        type: gl.UNSIGNED_INT_10F_11F_11F_REV,
+      };
+    } else if (hasColorBufferHalfFloat) {
+      const halfFloatFormat: FrameTextureFormat = { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT };
+      this.sceneTextureFormat = halfFloatFormat;
+      this.bloomTextureFormat = halfFloatFormat;
+    } else {
+      const sdrFormat: FrameTextureFormat = { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE };
+      this.sceneTextureFormat = sdrFormat;
+      this.bloomTextureFormat = sdrFormat;
+    }
 
     this.timer = new GpuTimer(this);
 
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LESS);
+    if (this.depthEnabled) {
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
+    }
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.clearColor(0, 0, 0, 0);
     options?.beforeSetup?.(this.gl);
@@ -78,57 +137,114 @@ export class Engine {
 
     this.canvas.width = this.resolution.x;
     this.canvas.height = this.resolution.y;
-
-    this.textureA = this.createFrameTexture();
-    this.textureB = this.createFrameTexture();
-    this.buffer = this.createFrameBuffer();
-    this.bloomEffect = new BloomEffect(this);
   }
 
   addScene(scene: Scene) {
     this.scenes.push(scene);
   }
 
+  private needsPostProcessing(): boolean {
+    return this.postProcessingPipeline.length > 0 || this.bloomOptions.enabled;
+  }
+
+  private ensurePostProcessingTargets(): void {
+    if (this.textureA && this.textureB && this.buffer) return;
+    this.textureA = this.createFrameTexture();
+    this.textureB = this.createFrameTexture();
+    const { framebuffer, depthRenderbuffer } = this.createPostProcessingFrameBuffer();
+    this.buffer = framebuffer;
+    this.depthRenderbuffer = depthRenderbuffer;
+  }
+
+  private disposePostProcessingTargets(): void {
+    if (this.textureA) {
+      this.gl.deleteTexture(this.textureA);
+      this.textureA = null;
+    }
+    if (this.textureB) {
+      this.gl.deleteTexture(this.textureB);
+      this.textureB = null;
+    }
+    if (this.depthRenderbuffer) {
+      this.gl.deleteRenderbuffer(this.depthRenderbuffer);
+      this.depthRenderbuffer = null;
+    }
+    if (this.buffer) {
+      this.gl.deleteFramebuffer(this.buffer);
+      this.buffer = null;
+    }
+  }
+
   /* Rendering */
   draw() {
-    // render the scene
-    const [targetTexture] = this.getCurrentRenderTarget();
-    const hasBloom = this.bloomEffect.isEnabled();
+    if (this.disposed) return;
+
+    const hasSceneContent = this.scenes.some((s) => s.hasActiveContent());
+    const hasOverlays = this.overlayCallbacks.length > 0;
+
+    // Idle short-circuit: skip all rendering, clearing, and post-processing when idle.
+    if (!hasSceneContent && !hasOverlays) {
+      if (this.wasActiveLastFrame) {
+        this.resetRenderTarget();
+        this.resetViewport();
+        this.clear();
+        this.wasActiveLastFrame = false;
+      }
+      return;
+    }
+
+    this.wasActiveLastFrame = true;
+
+    // Overlay-only frame (no active scene content): render overlays directly to backbuffer, skipping FBO & Bloom.
+    if (!hasSceneContent) {
+      this.resetRenderTarget();
+      this.resetViewport();
+      this.clear();
+      for (let i = 0; i < this.overlayCallbacks.length; i++) {
+        this.overlayCallbacks[i]();
+      }
+      return;
+    }
+
+    const hasBloom = this.bloomOptions.enabled && this.bloomEffect !== null;
     const hasPostProcessing = this.postProcessingPipeline.length > 0 || hasBloom;
     if (hasPostProcessing) {
+      this.ensurePostProcessingTargets();
+      const [targetTexture] = this.getCurrentRenderTarget();
       this.attachRenderTarget(targetTexture, this.buffer);
     } else {
       this.resetRenderTarget();
     }
 
-    // Clear when there is active content/overlays, or once on the transition to idle so stale frames don't linger.
-    const hasSceneContent = this.scenes.some((s) => s.hasActiveContent());
-    const hasOverlays = this.overlayCallbacks.length > 0;
-    if (hasSceneContent || hasOverlays || this.canvasDirty) {
-      this.clear();
-      this.canvasDirty = hasSceneContent || hasOverlays;
+    this.resetViewport();
+    this.clear();
+
+    if (this.depthEnabled) {
+      this.gl.enable(this.gl.DEPTH_TEST);
+    }
+    for (let i = 0; i < this.scenes.length; i++) {
+      this.scenes[i].draw(this.time);
     }
 
-    this.gl.enable(this.gl.DEPTH_TEST);
-    for (const scene of this.scenes) {
-      scene.draw(this.time);
+    if (hasPostProcessing && this.depthRenderbuffer !== null) {
+      // Hint to tile-based mobile GPUs (Mali/Adreno/Apple) not to write transient depth back to RAM.
+      this.gl.invalidateFramebuffer(this.gl.FRAMEBUFFER, [this.gl.DEPTH_ATTACHMENT]);
     }
+
     this.flipRenderTarget();
     this.gl.disable(this.gl.DEPTH_TEST);
 
     // render the post-processing
     if (hasPostProcessing) {
-      if (hasBloom) {
+      if (hasBloom && this.bloomEffect) {
         const sourceTexture = this.getCurrentRenderSource();
         const isLastPass = this.postProcessingPipeline.length === 0;
         if (!isLastPass) {
           const [bloomTargetTexture] = this.getCurrentRenderTarget();
-          this.attachRenderTarget(bloomTargetTexture, this.buffer);
+          this.bloomEffect.draw(sourceTexture, this.buffer, bloomTargetTexture);
         } else {
-          this.resetRenderTarget();
+          this.bloomEffect.draw(sourceTexture, null, null);
         }
-        this.clear();
-        this.bloomEffect.draw(sourceTexture);
         this.resetRenderTarget();
         this.flipRenderTarget();
       }
@@ -139,10 +255,10 @@ export class Engine {
     this.currentRenderTarget = 'A';
 
     // overlay: draw to current framebuffer (e.g. debug views)
-    if (this.overlayCallbacks.length > 0) {
+    if (hasOverlays) {
       this.resetViewport();
-      for (const cb of this.overlayCallbacks) {
-        cb();
+      for (let i = 0; i < this.overlayCallbacks.length; i++) {
+        this.overlayCallbacks[i]();
       }
     }
   }
@@ -159,11 +275,13 @@ export class Engine {
   }
 
   getCurrentRenderTarget(): [WebGLTexture] {
-    return [this.currentRenderTarget === 'A' ? this.textureA : this.textureB];
+    this.ensurePostProcessingTargets();
+    return [this.currentRenderTarget === 'A' ? (this.textureA as WebGLTexture) : (this.textureB as WebGLTexture)];
   }
 
-  getCurrentRenderSource() {
-    return this.currentRenderTarget === 'A' ? this.textureB : this.textureA;
+  getCurrentRenderSource(): WebGLTexture {
+    this.ensurePostProcessingTargets();
+    return this.currentRenderTarget === 'A' ? (this.textureB as WebGLTexture) : (this.textureA as WebGLTexture);
   }
 
   flipRenderTarget() {
@@ -171,20 +289,28 @@ export class Engine {
   }
 
   start() {
+    if (this.disposed) return;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
     let previousTime = performance.now();
     this.paused = false;
 
     const renderLoop = (timestamp: number) => {
+      this.rafId = null;
       const delta = timestamp - previousTime;
       previousTime = timestamp;
-      if (this.paused) return;
+      if (this.paused || this.disposed) return;
       this.time += delta;
       this.onBeforeDraw?.();
       this.draw();
       this.onAfterDraw?.();
-      requestAnimationFrame(renderLoop);
+      if (!this.paused && !this.disposed) {
+        this.rafId = requestAnimationFrame(renderLoop);
+      }
     };
-    requestAnimationFrame(renderLoop);
+    this.rafId = requestAnimationFrame(renderLoop);
   }
 
   drawQuad() {
@@ -192,12 +318,13 @@ export class Engine {
   }
 
   clear() {
-    const mask = this.gl.COLOR_BUFFER_BIT | this.gl.DEPTH_BUFFER_BIT;
+    const mask = this.depthEnabled ? this.gl.COLOR_BUFFER_BIT | this.gl.DEPTH_BUFFER_BIT : this.gl.COLOR_BUFFER_BIT;
     this.gl.clear(mask);
   }
 
   /* Resize */
   resize(x: number, y: number) {
+    if (this.disposed) return;
     this.size = new Vec2(x, y);
     this.updateResolution();
 
@@ -205,23 +332,26 @@ export class Engine {
     this.canvas.height = this.resolution.y;
     this.resetViewport();
 
-    this.textureA = this.createFrameTexture();
-    this.textureB = this.createFrameTexture();
-    this.buffer = this.createFrameBuffer();
-    this.bloomEffect.onResize();
+    if (this.buffer !== null) {
+      this.disposePostProcessingTargets();
+      if (this.needsPostProcessing()) {
+        this.ensurePostProcessingTargets();
+      }
+    }
+    if (this.bloomEffect) {
+      this.bloomEffect.onResize();
+    }
 
-    for (const scene of this.scenes) {
-      scene.update();
+    for (let i = 0; i < this.scenes.length; i++) {
+      this.scenes[i].update();
     }
 
     this.draw();
   }
 
   private updateResolution() {
-    const width = this.size.x;
-    const height = this.size.y;
-    const pixelWidth = width * this.pixelRatio;
-    const pixelHeight = height * this.pixelRatio;
+    const pixelWidth = Math.max(1, Math.round(this.size.x * this.pixelRatio));
+    const pixelHeight = Math.max(1, Math.round(this.size.y * this.pixelRatio));
 
     this.resolution = new Vec2(pixelWidth, pixelHeight);
   }
@@ -236,31 +366,45 @@ export class Engine {
 
   /* Post Processing */
   setBloom(options: Partial<BloomOptions>): BloomOptions {
-    return this.bloomEffect.setOptions(options);
+    this.bloomOptions = normalizeBloomOptions(this.bloomOptions, options);
+    if (this.bloomOptions.enabled) {
+      if (!this.bloomEffect) {
+        this.bloomEffect = new BloomEffect(this);
+      }
+      this.bloomEffect.setOptions(this.bloomOptions);
+      this.ensurePostProcessingTargets();
+    } else if (this.bloomEffect) {
+      this.bloomEffect.setOptions(this.bloomOptions);
+    }
+    return { ...this.bloomOptions };
   }
 
   getBloom(): BloomOptions {
-    return this.bloomEffect.getOptions();
+    return { ...this.bloomOptions };
   }
 
   attachPostProcessor(processor: (sourceTexture: WebGLTexture) => void) {
     this.postProcessingPipeline.push(processor);
+    this.ensurePostProcessingTargets();
   }
 
   postProcessing() {
-    this.postProcessingPipeline.forEach((processor, index) => {
+    const count = this.postProcessingPipeline.length;
+    for (let index = 0; index < count; index++) {
+      const processor = this.postProcessingPipeline[index];
       const [targetTexture] = this.getCurrentRenderTarget();
       const sourceTexture = this.getCurrentRenderSource();
-      if (index !== this.postProcessingPipeline.length - 1) {
+      if (index !== count - 1) {
         this.attachRenderTarget(targetTexture, this.buffer);
       } else {
         this.resetRenderTarget();
       }
+      this.resetViewport();
       this.clear();
       processor(sourceTexture);
       this.resetRenderTarget();
       this.flipRenderTarget();
-    });
+    }
   }
 
   /* Context */
@@ -277,6 +421,23 @@ export class Engine {
   resetBlend() {
     this.gl.disable(this.gl.BLEND);
     this.gl.blendFunc(this.gl.ONE, this.gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  /** Cached anisotropic filtering extension and maximum supported anisotropy for TextureLoader. */
+  getAnisotropyInfo(): AnisotropyInfo {
+    if (!this.anisotropyChecked) {
+      this.anisotropyChecked = true;
+      const gl = this.gl;
+      const ext =
+        gl.getExtension('EXT_texture_filter_anisotropic') ||
+        gl.getExtension('MOZ_EXT_texture_filter_anisotropic') ||
+        gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+      if (ext) {
+        const maxAnisotropy = (gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number) || 1;
+        this.anisotropyInfo = { ext, maxAnisotropy };
+      }
+    }
+    return this.anisotropyInfo;
   }
 
   /** Returns a shared 256x256 tileable R8 Simplex noise texture, created lazily once per Engine. */
@@ -296,9 +457,14 @@ export class Engine {
 
   pause() {
     this.paused = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
   }
 
   resume() {
+    if (this.disposed) return;
     this.paused = false;
     this.start();
   }
@@ -320,14 +486,15 @@ export class Engine {
   createFrameTexture(): WebGLTexture {
     const gl = this.gl;
     const resolution = this.resolution;
+    const { internalFormat, format, type } = this.sceneTextureFormat;
 
-    const texture = this.gl.createTexture();
+    const texture = gl.createTexture();
     if (!texture) {
       throw new Error('Failed to create sceneFrameTexture');
     }
 
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, resolution.x, resolution.y, 0, gl.RGBA, gl.FLOAT, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, resolution.x, resolution.y, 0, format, type, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -338,22 +505,34 @@ export class Engine {
     return texture;
   }
 
-  createFrameBuffer(): WebGLFramebuffer {
+  private createPostProcessingFrameBuffer(): { framebuffer: WebGLFramebuffer; depthRenderbuffer: WebGLRenderbuffer | null } {
     const gl = this.gl;
     const framebuffer = gl.createFramebuffer();
     if (!framebuffer) {
       throw new Error('Failed to create framebuffer');
     }
-    const renderbuffer = gl.createRenderbuffer();
-    if (!renderbuffer) {
-      throw new Error('Failed to create renderbuffer');
+
+    let depthRenderbuffer: WebGLRenderbuffer | null = null;
+    if (this.depthEnabled) {
+      const renderbuffer = gl.createRenderbuffer();
+      if (!renderbuffer) {
+        gl.deleteFramebuffer(framebuffer);
+        throw new Error('Failed to create renderbuffer');
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, this.resolution.x, this.resolution.y);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, renderbuffer);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      depthRenderbuffer = renderbuffer;
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH24_STENCIL8, this.resolution.x, this.resolution.y);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, renderbuffer);
-    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-    return framebuffer;
+
+    return { framebuffer, depthRenderbuffer };
+  }
+
+  createFrameBuffer(): WebGLFramebuffer {
+    return this.createPostProcessingFrameBuffer().framebuffer;
   }
 
   createShader(type: number, source: string) {
@@ -366,30 +545,81 @@ export class Engine {
     gl.compileShader(shader);
     const success = gl.getShaderParameter(shader, gl.COMPILE_STATUS);
     if (!success) {
-      throw new Error(gl.getShaderInfoLog(shader) || 'Failed to compile shader');
+      const infoLog = gl.getShaderInfoLog(shader);
+      gl.deleteShader(shader);
+      throw new Error(infoLog || 'Failed to compile shader');
     }
     return shader;
   }
 
   createProgramFromShaders(vertexShaderSource: string, fragmentShaderSource: string): WebGLProgram {
-    const vertexShader = this.createShader(this.gl.VERTEX_SHADER, vertexShaderSource);
-    const fragmentShader = this.createShader(this.gl.FRAGMENT_SHADER, fragmentShaderSource);
-    const program = this.gl.createProgram();
+    const gl = this.gl;
+    const vertexShader = this.createShader(gl.VERTEX_SHADER, vertexShaderSource);
+    let fragmentShader: WebGLShader;
+    try {
+      fragmentShader = this.createShader(gl.FRAGMENT_SHADER, fragmentShaderSource);
+    } catch (error) {
+      gl.deleteShader(vertexShader);
+      throw error;
+    }
 
+    const program = gl.createProgram();
     if (!program) {
+      gl.deleteShader(vertexShader);
+      gl.deleteShader(fragmentShader);
       throw new Error('Failed to create program');
     }
 
-    this.gl.attachShader(program, vertexShader);
-    this.gl.attachShader(program, fragmentShader);
-    this.gl.linkProgram(program);
+    gl.attachShader(program, vertexShader);
+    gl.attachShader(program, fragmentShader);
+    gl.linkProgram(program);
 
-    const success = this.gl.getProgramParameter(program, this.gl.LINK_STATUS);
+    // Detach & flag shaders for deletion immediately; WebGL keeps them alive until the program is deleted.
+    gl.detachShader(program, vertexShader);
+    gl.detachShader(program, fragmentShader);
+    gl.deleteShader(vertexShader);
+    gl.deleteShader(fragmentShader);
+
+    const success = gl.getProgramParameter(program, gl.LINK_STATUS);
     if (!success) {
-      console.log(this.gl.getProgramInfoLog(program));
-      this.gl.deleteProgram(program);
-      throw new Error('Failed to link program');
+      const infoLog = gl.getProgramInfoLog(program);
+      gl.deleteProgram(program);
+      throw new Error(infoLog || 'Failed to link program');
     }
     return program;
+  }
+
+  /**
+   * Stop the render loop and release all GPU resources owned by this Engine. Idempotent.
+   * Pass `{ disposeScenes: true }` to also dispose all registered scenes and their entities.
+   */
+  dispose(options?: { disposeScenes?: boolean }): void {
+    if (this.disposed) return;
+    this.pause();
+    this.disposed = true;
+
+    this.disposePostProcessingTargets();
+
+    if (this.bloomEffect) {
+      this.bloomEffect.dispose();
+      this.bloomEffect = null;
+    }
+
+    if (this.sharedSimplexTexture) {
+      this.gl.deleteTexture(this.sharedSimplexTexture);
+      this.sharedSimplexTexture = null;
+    }
+
+    this.timer.dispose();
+
+    if (options?.disposeScenes) {
+      for (let i = 0; i < this.scenes.length; i++) {
+        this.scenes[i].dispose({ disposeEntities: true });
+      }
+    }
+
+    this.scenes.length = 0;
+    this.postProcessingPipeline.length = 0;
+    this.overlayCallbacks.length = 0;
   }
 }

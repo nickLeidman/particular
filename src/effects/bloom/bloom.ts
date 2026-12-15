@@ -28,7 +28,7 @@ type BloomLevel = {
   texture: WebGLTexture;
 };
 
-const DEFAULT_BLOOM_OPTIONS: BloomOptions = {
+export const DEFAULT_BLOOM_OPTIONS: BloomOptions = {
   enabled: false,
   threshold: 1.0,
   knee: 0.5,
@@ -36,6 +36,18 @@ const DEFAULT_BLOOM_OPTIONS: BloomOptions = {
   radius: 1.0,
   quality: 'medium',
 };
+
+export function normalizeBloomOptions(current: BloomOptions, patch: Partial<BloomOptions>): BloomOptions {
+  return {
+    ...current,
+    ...patch,
+    threshold: Math.max(0, patch.threshold ?? current.threshold),
+    knee: Math.max(0, patch.knee ?? current.knee),
+    intensity: Math.max(0, patch.intensity ?? current.intensity),
+    radius: Math.max(0, patch.radius ?? current.radius),
+    quality: patch.quality ?? current.quality,
+  };
+}
 
 const QUALITY_MAX_LEVELS: Record<BloomQuality, number> = {
   low: 4,
@@ -58,6 +70,7 @@ export class BloomEffect {
   private allocatedWidth = 0;
   private allocatedHeight = 0;
   private allocatedQuality: BloomQuality = 'medium';
+  private disposed = false;
 
   constructor(private readonly engine: Engine) {
     const gl = this.engine.gl;
@@ -75,16 +88,10 @@ export class BloomEffect {
   }
 
   setOptions(options: Partial<BloomOptions>): BloomOptions {
-    this.options = {
-      ...this.options,
-      ...options,
-      threshold: Math.max(0, options.threshold ?? this.options.threshold),
-      knee: Math.max(0, options.knee ?? this.options.knee),
-      intensity: Math.max(0, options.intensity ?? this.options.intensity),
-      radius: Math.max(0, options.radius ?? this.options.radius),
-      quality: options.quality ?? this.options.quality,
-    };
-    this.ensureTargets();
+    this.options = normalizeBloomOptions(this.options, options);
+    if (this.options.enabled && !this.disposed) {
+      this.ensureTargets();
+    }
     return { ...this.options };
   }
 
@@ -97,13 +104,19 @@ export class BloomEffect {
   }
 
   onResize(): void {
+    if (this.disposed) return;
+    if (!this.options.enabled) {
+      this.releaseTargets();
+      return;
+    }
     this.ensureTargets(true);
   }
 
-  draw(sceneTexture: WebGLTexture): void {
+  draw(sceneTexture: WebGLTexture, outputFramebuffer: WebGLFramebuffer | null = null, outputTexture: WebGLTexture | null = null): void {
+    if (this.disposed) return;
     this.ensureTargets();
     if (!this.options.enabled || this.levels.length === 0) {
-      this.compositeWithoutBloom(sceneTexture);
+      this.compositeWithoutBloom(sceneTexture, outputFramebuffer, outputTexture);
       return;
     }
 
@@ -115,13 +128,23 @@ export class BloomEffect {
     }
 
     const lastIndex = this.levels.length - 1;
-    this.copyTexture(this.levels[lastIndex].texture, this.upsampleTextures[lastIndex], this.levels[lastIndex].width, this.levels[lastIndex].height);
+    this.copyTexture(
+      this.levels[lastIndex].texture,
+      this.upsampleTextures[lastIndex],
+      this.levels[lastIndex].width,
+      this.levels[lastIndex].height,
+    );
     for (let i = lastIndex - 1; i >= 0; i--) {
-      this.upsample(this.upsampleTextures[i + 1], this.levels[i].texture, this.upsampleTextures[i], this.levels[i].width, this.levels[i].height);
+      this.upsample(
+        this.upsampleTextures[i + 1],
+        this.levels[i].texture,
+        this.upsampleTextures[i],
+        this.levels[i].width,
+        this.levels[i].height,
+      );
     }
 
-    this.engine.resetViewport();
-    this.engine.resetRenderTarget();
+    this.bindOutputTarget(outputFramebuffer, outputTexture);
     const gl = this.engine.gl;
     gl.useProgram(this.compositeProgram.program);
     gl.activeTexture(gl.TEXTURE0);
@@ -133,11 +156,25 @@ export class BloomEffect {
     gl.uniform1f(this.compositeProgram.uniforms.uIntensity, this.options.intensity);
     this.engine.drawQuad();
     gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
-  private compositeWithoutBloom(sceneTexture: WebGLTexture): void {
+  private bindOutputTarget(outputFramebuffer: WebGLFramebuffer | null, outputTexture: WebGLTexture | null): void {
+    if (outputFramebuffer && outputTexture) {
+      this.engine.attachRenderTarget(outputTexture, outputFramebuffer);
+    } else {
+      this.engine.resetRenderTarget();
+    }
     this.engine.resetViewport();
-    this.engine.resetRenderTarget();
+  }
+
+  private compositeWithoutBloom(
+    sceneTexture: WebGLTexture,
+    outputFramebuffer: WebGLFramebuffer | null,
+    outputTexture: WebGLTexture | null,
+  ): void {
+    this.bindOutputTarget(outputFramebuffer, outputTexture);
     const gl = this.engine.gl;
     gl.useProgram(this.compositeProgram.program);
     gl.activeTexture(gl.TEXTURE0);
@@ -148,6 +185,8 @@ export class BloomEffect {
     gl.uniform1i(this.compositeProgram.uniforms.uBloomTexture, 1);
     gl.uniform1f(this.compositeProgram.uniforms.uIntensity, 0);
     this.engine.drawQuad();
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
@@ -230,6 +269,24 @@ export class BloomEffect {
     this.engine.drawQuad();
   }
 
+  private releaseTargets(): void {
+    const gl = this.engine.gl;
+    for (let i = 0; i < this.levels.length; i++) {
+      gl.deleteTexture(this.levels[i].texture);
+    }
+    for (let i = 0; i < this.upsampleTextures.length; i++) {
+      gl.deleteTexture(this.upsampleTextures[i]);
+    }
+    for (let i = 0; i < this.blurScratchTextures.length; i++) {
+      gl.deleteTexture(this.blurScratchTextures[i]);
+    }
+    this.levels.length = 0;
+    this.upsampleTextures = [];
+    this.blurScratchTextures = [];
+    this.allocatedWidth = 0;
+    this.allocatedHeight = 0;
+  }
+
   private ensureTargets(force = false): void {
     const width = this.engine.resolution.x;
     const height = this.engine.resolution.y;
@@ -238,19 +295,7 @@ export class BloomEffect {
       return;
     }
 
-    const gl = this.engine.gl;
-    for (const level of this.levels) {
-      gl.deleteTexture(level.texture);
-    }
-    for (const texture of this.upsampleTextures) {
-      gl.deleteTexture(texture);
-    }
-    for (const texture of this.blurScratchTextures) {
-      gl.deleteTexture(texture);
-    }
-    this.levels.length = 0;
-    this.upsampleTextures = [];
-    this.blurScratchTextures = [];
+    this.releaseTargets();
 
     const maxLevels = QUALITY_MAX_LEVELS[quality];
     let currentWidth = Math.max(1, Math.floor(width / 2));
@@ -276,13 +321,14 @@ export class BloomEffect {
 
   private createTexture(width: number, height: number): WebGLTexture {
     const gl = this.engine.gl;
+    const { internalFormat, format, type } = this.engine.bloomTextureFormat;
     const texture = gl.createTexture();
     if (!texture) {
       throw new Error('Failed to create bloom texture');
     }
 
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R11F_G11F_B10F, width, height, 0, gl.RGB, gl.UNSIGNED_INT_10F_11F_11F_REV, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -298,5 +344,19 @@ export class BloomEffect {
       locations[uniform] = this.engine.gl.getUniformLocation(program, uniform);
     }
     return { program, uniforms: locations };
+  }
+
+  /** Release all bloom textures, framebuffer, and shader programs. Idempotent. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.releaseTargets();
+    const gl = this.engine.gl;
+    gl.deleteFramebuffer(this.framebuffer);
+    gl.deleteProgram(this.prefilterProgram.program);
+    gl.deleteProgram(this.downsampleProgram.program);
+    gl.deleteProgram(this.blurProgram.program);
+    gl.deleteProgram(this.upsampleProgram.program);
+    gl.deleteProgram(this.compositeProgram.program);
   }
 }

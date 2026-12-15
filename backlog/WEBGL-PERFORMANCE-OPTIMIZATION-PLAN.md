@@ -15,7 +15,7 @@ The core design (stateless analytical physics in the vertex shader + instanced d
 | Batch | Status | Focus | Expected Impact on Low-End Devices | Effort |
 | :--- | :--- | :--- | :--- | :--- |
 | **Batch 1** | **Completed** (`release/0.7.0`) | Emitter hot path & shaders (state readbacks, vertex ALU/VTFs, varyings, Early-Z, indexed geometry) | **Huge** — 2×–4× faster vertex & fragment throughput, zero per-frame GL readbacks | ~1–2 hrs |
-| **Batch 2** | Pending | GPU memory leaks, lazy FBO/Bloom init, idle short-circuit, mobile float-FBO fallbacks | **High** — eliminates VRAM leaks on resize/camera/light updates, ~0% idle GPU, prevents mobile FBO crashes | ~1–1.5 hrs |
+| **Batch 2** | **Completed** (`release/0.7.0`) | GPU memory leaks, lazy FBO/Bloom init, idle short-circuit, mobile float-FBO fallbacks | **High** — eliminates VRAM leaks on resize/camera/light updates, ~0% idle GPU, prevents mobile FBO crashes | ~1–1.5 hrs |
 | **Batch 3** | Pending | Bloom & post-processing bandwidth, `mediump` fragment shaders, UBO uploads, fullscreen triangle | **High** (when bloom/PP active) — 40%–60% faster bloom, half fragment ALU/registers on mobile | ~1–1.5 hrs |
 | **Batch 4** | Pending | Future scaling (shader variant specialization, Transform Feedback for high-poly 3D meshes) | **High** for 50k+ particles or complex OBJ meshes | Larger |
 
@@ -228,7 +228,9 @@ The core design (stateless analytical physics in the vertex shader + instanced d
 
 ---
 
-## Batch 2 — GPU Memory Leaks, Lazy Post-Processing & Mobile Compatibility
+## Batch 2 — GPU Memory Leaks, Lazy Post-Processing & Mobile Compatibility — ✅ Completed
+
+> **Status:** Completed in `release/0.7.0` (tasks 2.1–2.3 implemented and verified via library/demo builds, Biome checks, live demo rendering, and an 11-check WebGL2 browser verification suite covering leaks, idle short-circuit, Bloom+post-processor chaining, mobile FBO fallbacks, and `.dispose()` teardown).
 
 ### 2.1 Fix `Entity.setup()` UBO leak and double refresh in `Scene`
 

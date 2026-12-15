@@ -647,4 +647,17 @@ export class Emitter extends Entity {
 
     gl.bindBuffer(gl.UNIFORM_BUFFER, null);
   }
+
+  /**
+   * Release WebGL resources owned by this Emitter (UBO, fallback white texture, VAOs/VBOs/EBOs, and program).
+   * Does not delete Engine's shared simplex noise texture or user-supplied particleTexture. Idempotent.
+   */
+  override dispose(): void {
+    if (this.disposed) return;
+    this.batches.length = 0;
+    this.gl.deleteBuffer(this.particleBuffer);
+    this.gl.deleteTexture(this.whiteTexture);
+    Body.disposeVAOs(this.gl, this.objects);
+    super.dispose();
+  }
 }

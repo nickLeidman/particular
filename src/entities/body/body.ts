@@ -73,6 +73,26 @@ export class Body extends Entity {
     gl.bindVertexArray(null);
   }
 
+  /** Release VAOs, vertex/index buffers, and shader program owned by this Body. Idempotent. */
+  override dispose(): void {
+    if (this.disposed) return;
+    Body.disposeVAOs(this.gl, this.objects);
+    super.dispose();
+  }
+
+  /** Delete all VAOs and associated vertex/index buffers created by Body.createVAOs(). */
+  static disposeVAOs(gl: WebGL2RenderingContext, objects: GeometryVAO[]): void {
+    for (let i = 0; i < objects.length; i++) {
+      const obj = objects[i];
+      gl.deleteVertexArray(obj.vao);
+      for (let j = 0; j < obj.buffers.length; j++) {
+        gl.deleteBuffer(obj.buffers[j]);
+      }
+      obj.buffers.length = 0;
+    }
+    objects.length = 0;
+  }
+
   static createVAOs(
     engine: Engine,
     program: WebGLProgram,
