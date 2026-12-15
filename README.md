@@ -77,7 +77,11 @@ const batch: ParticleBatchOptions = {
   spawnSize: 0,
 };
 
-emitter.emit(batch);
+const handle = emitter.emit(batch);
+// For persistent batches:
+// handle.stop();      // graceful stop (lets live particles finish)
+// handle.remove();    // immediate removal
+// handle.setOrigin(x, y);
 ```
 
 On resize, call `engine.resize(cssWidth, cssHeight)`; the engine refreshes each scene’s camera projection for the new resolution.
@@ -201,6 +205,24 @@ export interface ParticleBatchOptions {
    * @default 0.04
    */
   swayTimeScale?: number;
+  /**
+   * Persistent mode: keep recycling particles indefinitely instead of expiring after `lifeTime + spawnDuration`.
+   * Pass `true` for defaults (`{ incrementGeneration: true, prewarm: false }`) or an options object.
+   * When `spawnDuration` is 0 or omitted, phases automatically spread across `lifeTime` for a steady stream.
+   * @default false
+   */
+  persistent?: boolean | { incrementGeneration?: boolean; prewarm?: boolean };
+  /**
+   * Smooth 1D Perlin noise modulation applied to spawn rate at each particle's birth time.
+   * Reusable `Perlin1DOptions` shape; works for both persistent batches and one-shot batches with `spawnDuration > 0`.
+   */
+  spawnRateNoise?: {
+    strength: number;
+    frequency?: number;
+    octaves?: 1 | 2 | 3;
+    contrast?: number;
+    bias?: number;
+  };
 }
 ```
 

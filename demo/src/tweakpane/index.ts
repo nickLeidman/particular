@@ -22,6 +22,8 @@ export type TweakpaneUiContext = {
   applyCamera?: () => void;
   /** Apply current particle/physics/atlas/material params to all existing batches (realtime). */
   updateBatches?: () => void;
+  /** Gracefully stop all active particle batches (lets live particles finish their lifetime). */
+  stopAllBatches?: () => void;
   /** Called when user selects a file via "Load texture". */
   onLoadCustomTexture?: (file: File) => void;
   /** Called when user clicks "Clear custom texture". */

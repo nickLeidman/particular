@@ -6,6 +6,7 @@ import { Pane } from 'tweakpane';
 import type { Params } from '../../script/persistParams';
 import { Ns_POW2 } from '../../script/persistParams';
 import type { TweakpaneUiContext } from '..';
+import { addPerlin1DFolder } from '../perlin1dControls';
 
 type ChangeableBindingApi = BindingApi & {
   on: (ev: string, fn: () => void) => void;
@@ -22,7 +23,7 @@ export type ParticlePaneResult = {
 
 export const createParticlePane = (
   params: Params,
-  _context: TweakpaneUiContext,
+  context: TweakpaneUiContext,
   options: { compileConfig: (p: Params, x: number, y: number) => ParticleBatchOptions },
 ): ParticlePaneResult => {
   const particlePane = new Pane({ title: 'Particle' });
@@ -125,6 +126,28 @@ export const createParticlePane = (
       label: 'duration (ms)',
     }),
   );
+  const persistentEnabledBinding = spawnFolder.addBinding(params.particle.persistent, 'enabled', {
+    label: 'persistent',
+  }) as ChangeableBindingApi;
+  const persistentIncrementGenBinding = spawnFolder.addBinding(params.particle.persistent, 'incrementGeneration', {
+    label: 'increment generation',
+  });
+  const persistentPrewarmBinding = spawnFolder.addBinding(params.particle.persistent, 'prewarm', {
+    label: 'prewarm',
+  });
+  const stopPersistentButton = spawnFolder.addButton({ title: 'Stop gracefully' });
+  stopPersistentButton.on('click', () => {
+    context.stopAllBatches?.();
+  });
+  bindings.push(persistentEnabledBinding, persistentIncrementGenBinding, persistentPrewarmBinding);
+
+  const { bindings: rateNoiseBindings } = addPerlin1DFolder(spawnFolder, params.particle.spawnRateNoise, {
+    title: 'Rate Noise',
+    expanded: params.particle.spawnRateNoise.strength > 0,
+  });
+  for (const b of rateNoiseBindings) {
+    bindings.push(b);
+  }
   const spawnShapeBinding = spawnFolder.addBinding(params.particle.spawnArea, 'shape', {
     options: { ellipse: 'ellipse', rectangle: 'rectangle', line: 'line' },
     label: 'shape',
@@ -201,9 +224,14 @@ export const createParticlePane = (
     rectHeightBinding.hidden = !isRect;
     rectDepthBinding.hidden = !isRect;
     lineLengthBinding.hidden = !isLine;
+    const isPersistent = params.particle.persistent.enabled;
+    persistentIncrementGenBinding.hidden = !isPersistent;
+    persistentPrewarmBinding.hidden = !isPersistent;
+    stopPersistentButton.hidden = !isPersistent;
   };
   refreshSpawnUi();
   spawnShapeBinding.on('change', refreshSpawnUi);
+  persistentEnabledBinding.on('change', refreshSpawnUi);
   const attackFolder = particlePane.addFolder({ title: 'Attack', expanded: true });
   bindings.push(
     attackFolder.addBinding(params.particle.attack, 'mode', {

@@ -1,4 +1,5 @@
 import {
+  type BatchHandle,
   Camera,
   Emitter,
   type EmitterOrientation,
@@ -19,7 +20,9 @@ import type { Params } from './persistParams';
 export type DemoApp = {
   engine: Engine;
   scene: Scene;
-  emit: (config: ParticleBatchOptions) => void;
+  emit: (config: ParticleBatchOptions) => BatchHandle;
+  stopAllBatches: () => void;
+  clearBatches: () => void;
   updateBatches: (config: ParticleBatchOptions) => void;
   recreateEmitter: () => void;
   applyTextureChoice: () => void;
@@ -183,6 +186,8 @@ export function createDemoApp(container: HTMLDivElement, params: Params, frameTi
     engine,
     scene,
     emit: (config) => currentEmitter.emit(config),
+    stopAllBatches: () => currentEmitter.stopAll(),
+    clearBatches: () => currentEmitter.clear(),
     updateBatches: (config) => currentEmitter.updateBatches(config),
     recreateEmitter,
     applyTextureChoice,

@@ -81,7 +81,11 @@ layout(std140) uniform Emitter {
     vec4 attackBezier;
 
     vec3 spawnExtents;
-    // padding byte
+    // padding byte (vec4 below aligns to 16 bytes)
+
+    vec4 persistentParams;
+    vec4 runtimeParams;
+    vec4 spawnRateNoiseParams;
 };
 
 uniform sampler2D uParticleTexture;

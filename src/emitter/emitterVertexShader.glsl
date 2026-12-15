@@ -3,6 +3,7 @@
 #include ../shaderFragments/transform.frag
 #include ../shaderFragments/physics.frag
 #include ../shaderFragments/envelope.glsl
+#include ../shaderFragments/perlin1d.glsl
 
 precision highp float;
 
@@ -78,7 +79,14 @@ layout(std140) uniform Emitter {
     vec4 attackBezier;
 
     vec3 spawnExtents;
-    // padding byte
+    // padding byte (vec4 below aligns to 16 bytes)
+
+    // x: persistentEnabled, y: incrementGeneration, z: cycleDuration, w: baseGeneration
+    vec4 persistentParams;
+    // x: timeSinceStop, y: noiseBasePhase, z: spawnRateNoiseStrength, w: spawnRateNoiseFrequency
+    vec4 runtimeParams;
+    // x: spawnRateNoiseOctaves, y: spawnRateNoiseContrast, z: spawnRateNoiseBias, w: effectiveSpawnWindow
+    vec4 spawnRateNoiseParams;
 };
 
 uniform sampler2D uNoiseTexture;
@@ -98,11 +106,12 @@ out vec2 vTexCoords;
 out float vAge;
 
 const float PI = 3.14159265359;
-// Noise offsets: rotation 10,13-17; velocity 30,40,50; spawn 60-62; angular 100; size 110; age 120; color 200
+// Noise offsets: rotation 10,13-17; velocity 30,40,50; spawn 60-62; angular 100; size 110; age 120; rate gate 130; color 200
 const float NOISE_SPIN_START_ANGLE = 10.0;
 const float NOISE_INITIAL_AXIS = 13.0;
 const float NOISE_INITIAL_ANGLE = 15.0;
 const float NOISE_SPIN_AXIS = 16.0;
+const float NOISE_SPAWN_RATE_GATE = 130.0;
 
 float noise2d(vec2 co, sampler2D sampler){
     // Sample exact texels to avoid linear filtering bias.
@@ -133,9 +142,70 @@ vec3 randomUnitAxis(float index, float offset) {
 void main() {
     float instanceIndex = float(gl_InstanceID);
 
-    float ageOffset = sampleNoise(instanceIndex, batchHash + 120.0) * -spawnDuration;
+    float persistentEnabled = persistentParams.x;
+    float incrementGeneration = persistentParams.y;
+    float cycleDuration = persistentParams.z;
+    float baseGeneration = persistentParams.w;
 
-    float age = batchAge + ageOffset;
+    float timeSinceStop = runtimeParams.x;
+    float noiseBasePhase = runtimeParams.y;
+    float spawnRateNoiseStrength = runtimeParams.z;
+    float spawnRateNoiseFrequency = runtimeParams.w;
+
+    float spawnRateNoiseOctaves = spawnRateNoiseParams.x;
+    float spawnRateNoiseContrast = spawnRateNoiseParams.y;
+    float spawnRateNoiseBias = spawnRateNoiseParams.z;
+    float effectiveSpawnWindow = spawnRateNoiseParams.w;
+
+    float phase = sampleNoise(instanceIndex, batchHash + 120.0) * effectiveSpawnWindow;
+
+    float age;
+    float generation = 0.0;
+    float birthOffsetInCycle = phase;
+
+    if (persistentEnabled > 0.5) {
+        float rawAge = batchAge - phase;
+        float genOffset = rawAge < 0.0 ? -1.0 : 0.0;
+        generation = baseGeneration + genOffset;
+        age = rawAge < 0.0 ? (rawAge + cycleDuration) : rawAge;
+        birthOffsetInCycle = phase + genOffset * cycleDuration;
+    } else {
+        age = batchAge - phase;
+    }
+
+    // Early vertex cull for unborn, expired, or gracefully stopped particles (zero fragment cost).
+    if (generation < 0.0 || age < 0.0 || age >= lifetime || (timeSinceStop >= 0.0 && age < timeSinceStop)) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        vBorn = 0.0;
+        return;
+    }
+
+    float genHashOffset = 0.0;
+    if (persistentEnabled > 0.5 && incrementGeneration > 0.5) {
+        uint genWrapped = uint(int(generation) & 65535);
+        uint batchSeed = uint(batchHash);
+        genHashOffset = float(perlin1dHash(genWrapped ^ (batchSeed * 2654435761u)) & 65535u);
+    }
+    float effectiveHash = mod(batchHash + genHashOffset, 65536.0);
+
+    // Non-homogeneous Poisson thinning at particle birth time via reusable 1D Perlin modulation.
+    if (spawnRateNoiseStrength > 0.0) {
+        float noiseX = noiseBasePhase + birthOffsetInCycle * spawnRateNoiseFrequency;
+        float spawnProb = samplePerlin1dModulation(
+            noiseX,
+            uint(batchHash),
+            spawnRateNoiseStrength,
+            spawnRateNoiseOctaves,
+            spawnRateNoiseContrast,
+            spawnRateNoiseBias
+        );
+        float gate = sampleNoise(instanceIndex, effectiveHash + NOISE_SPAWN_RATE_GATE);
+        if (gate > spawnProb) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            vBorn = 0.0;
+            return;
+        }
+    }
 
     float normalizedAge = age / lifetime;
 
@@ -151,22 +221,28 @@ void main() {
     if (attackMode > 0.5 && attackMode < 1.5) sizeF *= attackF;
     if (decayMode > 0.5 && decayMode < 1.5) sizeF *= decayF;
 
+    if (sizeF <= 0.0) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        vBorn = 0.0;
+        return;
+    }
+
     float opacityF = 1.0;
     if (attackMode > 1.5) opacityF *= attackF;
     if (decayMode > 1.5) opacityF *= decayF;
 
     float ageScale = sizeF;
     vOpacityFactor = opacityF;
-    float sizeVariance = sampleNoise(instanceIndex, batchHash + 110.0) * 0.8 + 0.5;
+    float sizeVariance = sampleNoise(instanceIndex, effectiveHash + 110.0) * 0.8 + 0.5;
     vec3 sizeScale = vec3(size * particleScaleVec.x, size * particleScaleVec.y, size * particleScaleVec.z) * ageScale * sizeVariance;
     mat4 scaleMatrix = scale(mat4(1.0), sizeScale);
 
     /*Rotation*/
     float startAngle = randomStartRotation > 0.5
-        ? sampleNoiseNormalized(instanceIndex, batchHash + NOISE_SPIN_START_ANGLE) * 2.0 * PI
+        ? sampleNoiseNormalized(instanceIndex, effectiveHash + NOISE_SPIN_START_ANGLE) * 2.0 * PI
         : 0.0;
 
-    float angularVelocitySpawnDistribution = sampleNoise(instanceIndex, batchHash + 100.0) * 2.0 - 1.0;
+    float angularVelocitySpawnDistribution = sampleNoise(instanceIndex, effectiveHash + 100.0) * 2.0 - 1.0;
     float angularVelocityDirection = sign(angularVelocitySpawnDistribution);
     float angularVelocityVarianceAmount = (abs(angularVelocitySpawnDistribution) * 2.0 - 1.0) * 0.5;
 
@@ -175,10 +251,10 @@ void main() {
 
     mat4 rotationMatrixFree = mat4(1.0);
     if (uBillboard < 0.5) {
-        vec3 initialAxis = randomUnitAxis(instanceIndex, batchHash + NOISE_INITIAL_AXIS);
-        float initialAngle = sampleNoise(instanceIndex, batchHash + NOISE_INITIAL_ANGLE) * 2.0 * PI;
+        vec3 initialAxis = randomUnitAxis(instanceIndex, effectiveHash + NOISE_INITIAL_AXIS);
+        float initialAngle = sampleNoise(instanceIndex, effectiveHash + NOISE_INITIAL_ANGLE) * 2.0 * PI;
         mat4 rotationInitial = rotate(mat4(1.0), initialAngle, initialAxis);
-        vec3 spinAxis = randomUnitAxis(instanceIndex, batchHash + NOISE_SPIN_AXIS);
+        vec3 spinAxis = randomUnitAxis(instanceIndex, effectiveHash + NOISE_SPIN_AXIS);
         mat4 rotationSpin = rotate(mat4(1.0), spinAngle, spinAxis);
         rotationMatrixFree = rotationSpin * rotationInitial;
     }
@@ -188,9 +264,9 @@ void main() {
     mat4 rotationMatrix = uBillboard > 0.5 ? rotationMatrixBillboard : rotationMatrixFree;
 
     vec3 velocity = vec3(
-        (sampleNoiseNormalized(instanceIndex, batchHash + 30.0) * velocitySpread.x + velocityBias.x) * v0.x,
-        (sampleNoiseNormalized(instanceIndex, batchHash + 40.0) * velocitySpread.y + velocityBias.y) * v0.y,
-        (sampleNoiseNormalized(instanceIndex, batchHash + 50.0) * velocitySpread.z + velocityBias.z) * v0.z
+        (sampleNoiseNormalized(instanceIndex, effectiveHash + 30.0) * velocitySpread.x + velocityBias.x) * v0.x,
+        (sampleNoiseNormalized(instanceIndex, effectiveHash + 40.0) * velocitySpread.y + velocityBias.y) * v0.y,
+        (sampleNoiseNormalized(instanceIndex, effectiveHash + 50.0) * velocitySpread.z + velocityBias.z) * v0.z
     );
 
     vec3 spawnDisplacement = computeSpawnDisplacement(
@@ -200,7 +276,7 @@ void main() {
         spawnRotation,
         velocity,
         instanceIndex,
-        batchHash
+        effectiveHash
     );
 
     vec3 baseDisplacement = displaceInFluid(velocity, gravity, age, drag);
@@ -217,7 +293,7 @@ void main() {
             else X /= xLen;
             vec3 Y = cross(Z, X);
             float u = mod(age * swayTimeScale, 2.0) * 0.5;  // [0,1) for period 2
-            float v = mod(instanceIndex, 256.0) / 256.0;
+            float v = mod(instanceIndex + genHashOffset, 256.0) / 256.0;
             float nX = texture(uSimplexTexture, vec2(u, v)).r * 2.0 - 1.0;
             float nY = texture(uSimplexTexture, vec2(u + 0.5, v)).r * 2.0 - 1.0;
             sway = swayStrength * (nX * X + nY * Y);
@@ -236,9 +312,9 @@ void main() {
     vec4 newPosition = projection * view * modelScaled * aPosition;
     gl_Position = newPosition;
 
-    vColorSeed = sampleNoiseNormalized(instanceIndex, batchHash + 200.0);
+    vColorSeed = sampleNoiseNormalized(instanceIndex, effectiveHash + 200.0);
     vRipeness = clamp(age / (lifetime / 16.0), 0.7, 1.0);
-    vBorn = float(age >= 0.0 && sizeF > 0.0);
+    vBorn = 1.0;
     vTexCoords = aTexcoord;
     vAge = age;
     vPosition = aPosition;

@@ -1,4 +1,4 @@
-import type { EmitterOrientation, SpawnDistribution, SpawnShape } from '@nleidman/particular';
+import type { EmitterOrientation, Perlin1DOctaves, Perlin1DProcessed, SpawnDistribution, SpawnShape } from '@nleidman/particular';
 
 const STORAGE_KEY = 'particular-demo-params';
 
@@ -80,6 +80,18 @@ const defaultParams = {
     randomStartRotation: false,
     gravity: { x: 0, y: -500, z: 0 },
     spawnDuration: 200,
+    persistent: {
+      enabled: false,
+      incrementGeneration: true,
+      prewarm: false,
+    },
+    spawnRateNoise: {
+      strength: 0,
+      frequency: 0.5,
+      octaves: 1 as Perlin1DOctaves,
+      contrast: 1,
+      bias: 0,
+    },
     spawnArea: {
       shape: 'ellipse' as SpawnShape,
       distribution: 'velocity-biased' as SpawnDistribution,
@@ -387,6 +399,29 @@ function validateParams(loaded: Params): void {
   };
   p.attack = validateEnvelope(p.attack, d.particle.attack);
   p.decay = validateEnvelope(p.decay, d.particle.decay);
+  if (!p.persistent || typeof p.persistent !== 'object') {
+    p.persistent = { ...d.particle.persistent };
+  } else {
+    p.persistent.enabled = Boolean(p.persistent.enabled);
+    p.persistent.incrementGeneration =
+      typeof p.persistent.incrementGeneration === 'boolean' ? p.persistent.incrementGeneration : d.particle.persistent.incrementGeneration;
+    p.persistent.prewarm = typeof p.persistent.prewarm === 'boolean' ? p.persistent.prewarm : d.particle.persistent.prewarm;
+  }
+  const validatePerlin1D = (noise: Perlin1DProcessed | undefined, fallback: Perlin1DProcessed): Perlin1DProcessed => {
+    if (!noise || typeof noise !== 'object') {
+      return { ...fallback };
+    }
+    const clampNum = (val: unknown, min: number, max: number, fb: number) =>
+      typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : fb;
+    const rawOct = typeof noise.octaves === 'number' && Number.isFinite(noise.octaves) ? Math.round(noise.octaves) : fallback.octaves;
+    noise.strength = clampNum(noise.strength, 0, 1, fallback.strength);
+    noise.frequency = clampNum(noise.frequency, 0.05, 5, fallback.frequency);
+    noise.octaves = rawOct <= 1 ? 1 : rawOct === 2 ? 2 : 3;
+    noise.contrast = clampNum(noise.contrast, 0.2, 4, fallback.contrast);
+    noise.bias = clampNum(noise.bias, -1, 1, fallback.bias);
+    return noise;
+  };
+  p.spawnRateNoise = validatePerlin1D(p.spawnRateNoise, d.particle.spawnRateNoise);
   if (!p.spawnArea || typeof p.spawnArea !== 'object') {
     p.spawnArea = JSON.parse(JSON.stringify(d.particle.spawnArea)) as Params['particle']['spawnArea'];
   } else {

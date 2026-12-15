@@ -104,6 +104,7 @@ uiContext.setBloom = app.setBloom;
 uiContext.applyTextureChoice = app.applyTextureChoice;
 uiContext.applyCamera = app.applyCamera;
 uiContext.updateBatches = () => app.updateBatches(compileConfig(params, 0, 0));
+uiContext.stopAllBatches = app.stopAllBatches;
 
 uiContext.onLoadCustomTexture = (file: File) => {
   customTextureSlot
@@ -201,6 +202,9 @@ bindings.forEach((b) => {
 });
 
 container.addEventListener('click', (event: MouseEvent) => {
+  if (params.particle.persistent.enabled) {
+    app.clearBatches();
+  }
   app.emit(compileConfig(params, event.clientX, event.clientY));
 });
 

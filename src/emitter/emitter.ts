@@ -4,23 +4,31 @@ import { Entity } from '../entities/entity/entity';
 import { ObjectLoader } from '../loaders';
 import { M4 } from '../m4';
 import { Noise } from '../noise/noise';
+import { normalizePerlin1D, PERLIN1D_PERIOD } from '../noise/perlin1d';
 import { SimplexNoise } from '../noise/simplex/simplexNoise';
 import emitterFragmentShader from './emitterFragmentShader.glsl';
 import emitterVertexShader from './emitterVertexShader.glsl';
 import plane from './plane.obj?raw';
 import type {
+  BatchHandle,
   EmitterOptions,
   EnvelopeMode,
   ParticleBatchOptions,
   ParticleBatchProcessed,
   ParticleEnvelope,
+  PersistentOptions,
+  PersistentProcessed,
   SpawnAreaProcessed,
   SpawnDistribution,
   SpawnShape,
 } from './types';
 
-/** std140 Emitter block size in floats (includes padding and spawnExtents vec3). */
-const EMITTER_UBO_FLOAT_COUNT = 88;
+/** std140 Emitter block size in floats (includes padding, spawnExtents, persistence, and 1D Perlin spawn-rate noise). */
+const EMITTER_UBO_FLOAT_COUNT = 100;
+const UBO_INDEX_BATCH_AGE = 16;
+const UBO_INDEX_BASE_GENERATION = 91;
+const UBO_INDEX_TIME_SINCE_STOP = 92;
+const UBO_INDEX_NOISE_BASE_PHASE = 93;
 
 const DEFAULT_ENVELOPE: ParticleEnvelope = {
   mode: 'none',
@@ -129,6 +137,30 @@ function normalizeEnvelope(envelope: ParticleEnvelope | undefined): ParticleEnve
   };
 }
 
+function normalizePersistent(value: boolean | PersistentOptions | undefined): PersistentProcessed {
+  if (!value) {
+    return { enabled: false, incrementGeneration: true, prewarm: false };
+  }
+  if (value === true) {
+    return { enabled: true, incrementGeneration: true, prewarm: false };
+  }
+  return {
+    enabled: true,
+    incrementGeneration: value.incrementGeneration ?? true,
+    prewarm: value.prewarm ?? false,
+  };
+}
+
+export interface EmitterBatch {
+  handleId: number;
+  sourceOptions: ParticleBatchOptions;
+  particleBatch: ParticleBatchProcessed;
+  id: number;
+  data: Float32Array;
+  startTime: number;
+  stopTime: number | null;
+}
+
 export class Emitter extends Entity {
   private readonly particleBuffer: WebGLBuffer;
   private readonly noise: WebGLTexture;
@@ -150,7 +182,8 @@ export class Emitter extends Entity {
   private readonly uUseTexture: WebGLUniformLocation | null;
   private readonly uPixelRatio: WebGLUniformLocation | null;
 
-  private batches: { particleBatch: ParticleBatchProcessed; id: number; data: Float32Array; startTime: number }[] = [];
+  private batches: EmitterBatch[] = [];
+  private nextHandleId = 1;
 
   constructor(
     engine: Engine,
@@ -232,10 +265,18 @@ export class Emitter extends Entity {
       Ns: options.Ns ?? 64,
       swayStrength: options.swayStrength ?? 0,
       swayTimeScale: options.swayTimeScale ?? 0.04,
+      persistent: normalizePersistent(options.persistent),
+      spawnRateNoise: normalizePerlin1D(options.spawnRateNoise),
     };
   }
 
-  createBatch(options: ParticleBatchOptions, id: number, startTime: number) {
+  createBatch(
+    options: ParticleBatchOptions,
+    id: number,
+    startTime: number,
+    handleId = this.nextHandleId++,
+    stopTime: number | null = null,
+  ): EmitterBatch {
     const particleBatch = this.processParticleBatchOptions(options);
     // World position in logical (CSS) pixels; vertex shader scales by uPixelRatio for physical output
     const logicalHeight = this.engine.resolution.y / this.engine.pixelRatio;
@@ -243,13 +284,18 @@ export class Emitter extends Entity {
     const spawnRotCos = Math.cos(particleBatch.spawnArea.rotation);
     const spawnRotSin = Math.sin(particleBatch.spawnArea.rotation);
 
+    const lifeSec = Math.max(1e-4, particleBatch.lifeTime / 1000);
+    const spawnSec = Math.max(0, particleBatch.spawnDuration / 1000);
+    const effectiveSpawnWindow = particleBatch.persistent.enabled ? (spawnSec > 0 ? spawnSec : lifeSec) : spawnSec;
+    const cycleDuration = particleBatch.persistent.enabled ? Math.max(lifeSec, effectiveSpawnWindow) : lifeSec + spawnSec;
+
     // particle buffer data, structured using std140 layout
     const particleBufferData = new Float32Array([
       ...world.toData(),
       /* Time Block */
-      0, // age in seconds, filled in draw method
+      0, // age (or cycleTime in persistent mode) in seconds, filled in draw method
       id, // batch hash, mod 256^2
-      particleBatch.lifeTime / 1000, // lifetime in seconds
+      lifeSec, // lifetime in seconds
       0, // padding
 
       // vec3 and a padding byte
@@ -278,7 +324,7 @@ export class Emitter extends Entity {
       // 4 floats
       particleBatch.drag,
       particleBatch.angularDrag,
-      particleBatch.spawnDuration / 1000, // spawn duration in seconds
+      spawnSec, // spawn duration in seconds
       spawnShapeToShader(particleBatch.spawnArea.shape),
 
       envelopeModeToShader(particleBatch.decay.mode),
@@ -345,27 +391,118 @@ export class Emitter extends Entity {
       particleBatch.spawnArea.extents.y,
       particleBatch.spawnArea.extents.z,
       0, // padding
+
+      // Persistence & runtime timing (indices 88..91)
+      particleBatch.persistent.enabled ? 1 : 0,
+      particleBatch.persistent.incrementGeneration ? 1 : 0,
+      cycleDuration,
+      0, // baseGeneration, filled in draw method
+
+      // Stop & 1D Perlin spawn-rate noise (indices 92..95)
+      -1, // timeSinceStop, filled in draw method
+      0, // noiseBasePhase, filled in draw method
+      particleBatch.spawnRateNoise.strength,
+      particleBatch.spawnRateNoise.frequency,
+
+      // 1D Perlin shaping & effective spawn window (indices 96..99)
+      particleBatch.spawnRateNoise.octaves,
+      particleBatch.spawnRateNoise.contrast,
+      particleBatch.spawnRateNoise.bias,
+      effectiveSpawnWindow,
     ]);
 
-    const batch = { particleBatch, id, data: particleBufferData, startTime };
-    return batch;
+    return {
+      handleId,
+      sourceOptions: { ...options, origin: { ...options.origin } },
+      particleBatch,
+      id,
+      data: particleBufferData,
+      startTime,
+      stopTime,
+    };
   }
 
-  emit(options: ParticleBatchOptions) {
+  private findBatchIndex(handleId: number): number {
+    for (let i = 0; i < this.batches.length; i++) {
+      if (this.batches[i].handleId === handleId) return i;
+    }
+    return -1;
+  }
+
+  private createBatchHandle(handleId: number): BatchHandle {
+    return {
+      id: handleId,
+      stop: () => {
+        const index = this.findBatchIndex(handleId);
+        if (index === -1) return;
+        const batch = this.batches[index];
+        if (batch.stopTime === null) {
+          batch.stopTime = this.engine.now();
+        }
+      },
+      remove: () => {
+        const index = this.findBatchIndex(handleId);
+        if (index !== -1) {
+          this.batches.splice(index, 1);
+        }
+      },
+      setOrigin: (x: number, y: number) => {
+        const index = this.findBatchIndex(handleId);
+        if (index === -1) return;
+        const batch = this.batches[index];
+        batch.sourceOptions.origin = { x, y };
+        batch.particleBatch.origin = { x, y };
+        const logicalHeight = this.engine.resolution.y / this.engine.pixelRatio;
+        const worldData = M4.translation(x, logicalHeight - y, 0).toData();
+        batch.data.set(worldData, 0);
+      },
+      update: (options: Partial<ParticleBatchOptions>) => {
+        const index = this.findBatchIndex(handleId);
+        if (index === -1) return;
+        const batch = this.batches[index];
+        const merged: ParticleBatchOptions = {
+          ...batch.sourceOptions,
+          ...options,
+          origin: options.origin ? { ...options.origin } : { ...batch.particleBatch.origin },
+        };
+        this.batches[index] = this.createBatch(merged, batch.id, batch.startTime, batch.handleId, batch.stopTime);
+      },
+      isActive: () => this.findBatchIndex(handleId) !== -1,
+    };
+  }
+
+  emit(options: ParticleBatchOptions): BatchHandle {
     const startTime = this.engine.now();
-    const batch = this.createBatch(options, (startTime * (1 + Math.random())) % (256 * 256), startTime);
+    const handleId = this.nextHandleId++;
+    const batch = this.createBatch(options, (startTime * (1 + Math.random())) % (256 * 256), startTime, handleId, null);
     this.batches.push(batch);
+    return this.createBatchHandle(handleId);
   }
 
-  /** Apply new options to all existing batches, preserving each batch's origin. */
+  /** Gracefully stop all active batches (halts new spawns; live particles finish their lifetime). */
+  stopAll(): void {
+    const now = this.engine.now();
+    for (let i = 0; i < this.batches.length; i++) {
+      if (this.batches[i].stopTime === null) {
+        this.batches[i].stopTime = now;
+      }
+    }
+  }
+
+  /** Immediately remove all active batches. */
+  clear(): void {
+    this.batches.length = 0;
+  }
+
+  /** Apply new options to all existing batches, preserving each batch's origin, id, startTime, and stop state. */
   updateBatches(options: ParticleBatchOptions) {
     for (let index = 0; index < this.batches.length; index++) {
       const batch = this.batches[index];
       const optionsWithBatchOrigin: ParticleBatchOptions = {
         ...options,
-        origin: batch.particleBatch.origin,
+        origin: { ...batch.particleBatch.origin },
       };
-      this.batches[index] = this.createBatch(optionsWithBatchOrigin, batch.id, batch.startTime);
+      this.batches[index] = this.createBatch(optionsWithBatchOrigin, batch.id, batch.startTime, batch.handleId, batch.stopTime);
     }
   }
 
@@ -374,15 +511,20 @@ export class Emitter extends Entity {
   }
 
   /** Remove and return all batches (e.g. before replacing this emitter). */
-  takeBatches(): { particleBatch: ParticleBatchProcessed; id: number; data: Float32Array; startTime: number }[] {
+  takeBatches(): EmitterBatch[] {
     const b = this.batches;
     this.batches = [];
     return b;
   }
 
   /** Adopt batches from another emitter (e.g. after orientation switch). */
-  receiveBatches(batches: { particleBatch: ParticleBatchProcessed; id: number; data: Float32Array; startTime: number }[]): void {
+  receiveBatches(batches: EmitterBatch[]): void {
     this.batches = batches;
+    for (let i = 0; i < batches.length; i++) {
+      if (batches[i].handleId >= this.nextHandleId) {
+        this.nextHandleId = batches[i].handleId + 1;
+      }
+    }
   }
 
   draw(time: number) {
@@ -423,18 +565,52 @@ export class Emitter extends Entity {
     }
 
     for (let index = 0; index < this.batches.length; index++) {
-      const { particleBatch, startTime, data } = this.batches[index];
+      const { particleBatch, startTime, stopTime, data } = this.batches[index];
       const lifeTime = particleBatch.lifeTime;
-      const age = time - startTime;
+      const elapsedMs = time - startTime;
 
-      if (age > lifeTime + particleBatch.spawnDuration) {
-        // remove batch
-        this.batches.splice(index, 1);
-        index--;
-        continue;
+      if (particleBatch.persistent.enabled) {
+        if (stopTime !== null && time - stopTime > lifeTime) {
+          this.batches.splice(index, 1);
+          index--;
+          continue;
+        }
+        if (elapsedMs < 0) {
+          continue;
+        }
+        const lifeSec = Math.max(1e-4, lifeTime / 1000);
+        const spawnSec = Math.max(0, particleBatch.spawnDuration / 1000);
+        const effectiveSpawnWindow = spawnSec > 0 ? spawnSec : lifeSec;
+        const cycleDuration = Math.max(lifeSec, effectiveSpawnWindow);
+        const effectiveElapsedSec = elapsedMs / 1000 + (particleBatch.persistent.prewarm ? cycleDuration : 0);
+        const baseGen = Math.floor(effectiveElapsedSec / cycleDuration);
+        const cycleTime = effectiveElapsedSec - baseGen * cycleDuration;
+        // Keep exact in float32 while remaining >= 65536 after cycle 65535 and seamless mod 65536 in GLSL
+        const wrappedBaseGen = baseGen < 65536 ? baseGen : 65536 + (baseGen % 65536);
+        const freq = particleBatch.spawnRateNoise.frequency;
+        const noiseBasePhase = freq > 0 ? (((baseGen * cycleDuration * freq) % PERLIN1D_PERIOD) + PERLIN1D_PERIOD) % PERLIN1D_PERIOD : 0;
+
+        data[UBO_INDEX_BATCH_AGE] = cycleTime;
+        data[UBO_INDEX_BASE_GENERATION] = wrappedBaseGen;
+        data[UBO_INDEX_TIME_SINCE_STOP] = stopTime !== null && time >= stopTime ? (time - stopTime) / 1000 : -1;
+        data[UBO_INDEX_NOISE_BASE_PHASE] = noiseBasePhase;
+      } else {
+        const effectiveStopWindow =
+          stopTime !== null ? Math.min(particleBatch.spawnDuration, Math.max(0, stopTime - startTime)) : particleBatch.spawnDuration;
+        if (elapsedMs > lifeTime + effectiveStopWindow) {
+          this.batches.splice(index, 1);
+          index--;
+          continue;
+        }
+        if (elapsedMs < 0) {
+          continue;
+        }
+
+        data[UBO_INDEX_BATCH_AGE] = elapsedMs / 1000;
+        data[UBO_INDEX_BASE_GENERATION] = 0;
+        data[UBO_INDEX_TIME_SINCE_STOP] = stopTime !== null && time >= stopTime ? (time - stopTime) / 1000 : -1;
+        data[UBO_INDEX_NOISE_BASE_PHASE] = 0;
       }
-
-      data[16] = age / 1000; // batchAge (world is 0–15)
 
       gl.uniform1f(this.uUseTexture, this.particleTexture ? 1.0 : 0.0);
 

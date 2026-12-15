@@ -1,4 +1,5 @@
 import type { Geometry } from '../loaders/objectLoader/types';
+import type { Perlin1DOptions, Perlin1DProcessed } from '../noise/perlin1d';
 
 export type EmitterOrientation = 'billboard' | 'free';
 
@@ -66,6 +67,42 @@ export interface ParticleEnvelope {
   duration: number;
   /** CSS cubic-bezier control points; endpoints fixed at (0,0) and (1,1). */
   bezier: { x1: number; y1: number; x2: number; y2: number };
+}
+
+/** Options for persistent (continuously recycling) particle batches. */
+export interface PersistentOptions {
+  /**
+   * When true, each generation receives a fresh random seed instead of replaying the same loop.
+   * @default true
+   */
+  incrementGeneration?: boolean;
+  /**
+   * When true, the batch starts at steady state on frame 0 instead of ramping up over the first cycle.
+   * @default false
+   */
+  prewarm?: boolean;
+}
+
+/** Normalized persistence configuration ready for the GPU UBO and draw loop. */
+export interface PersistentProcessed {
+  enabled: boolean;
+  incrementGeneration: boolean;
+  prewarm: boolean;
+}
+
+/** Handle returned by `Emitter.emit()` to manage an emitted batch's lifecycle. */
+export interface BatchHandle {
+  readonly id: number;
+  /** Graceful stop: halt new particle spawns and let currently alive particles finish their lifetime, then auto-remove. */
+  stop(): void;
+  /** Immediately remove this batch from the emitter. */
+  remove(): void;
+  /** Update the batch origin in logical CSS pixels without resetting age or generation. */
+  setOrigin(x: number, y: number): void;
+  /** Update batch options in place, preserving id, start time, and stop state. */
+  update(options: Partial<ParticleBatchOptions>): void;
+  /** Returns true while this batch is still present in the emitter (including during graceful stop drain). */
+  isActive(): boolean;
 }
 
 export interface EmitterOptions {
@@ -197,9 +234,21 @@ export interface ParticleBatchOptions {
    * @default 0.04
    */
   swayTimeScale?: number;
+  /**
+   * Persistent mode: keep recycling particles indefinitely instead of expiring after `lifeTime + spawnDuration`.
+   * Pass `true` for defaults (`{ incrementGeneration: true, prewarm: false }`) or an options object.
+   * When `spawnDuration` is 0 or omitted, phases automatically spread across `lifeTime` for a steady stream.
+   * @default false
+   */
+  persistent?: boolean | PersistentOptions;
+  /**
+   * Smooth 1D Perlin noise modulation applied to spawn rate at each particle's birth time.
+   * Works for both persistent batches and one-shot batches with `spawnDuration > 0`.
+   */
+  spawnRateNoise?: Perlin1DOptions;
 }
 
-export interface ParticleBatchProcessed extends Omit<ParticleBatchOptions, 'spawnArea'> {
+export interface ParticleBatchProcessed extends Omit<ParticleBatchOptions, 'spawnArea' | 'persistent' | 'spawnRateNoise'> {
   scale: { x: number; y: number; z: number };
   velocityBias: { x: number; y: number; z: number };
   velocitySpread: { x: number; y: number; z: number };
@@ -221,4 +270,6 @@ export interface ParticleBatchProcessed extends Omit<ParticleBatchOptions, 'spaw
   Ns: number;
   swayStrength: number;
   swayTimeScale: number;
+  persistent: PersistentProcessed;
+  spawnRateNoise: Perlin1DProcessed;
 }
