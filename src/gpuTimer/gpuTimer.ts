@@ -1,16 +1,21 @@
-import { Engine } from '../engine/engine';
+import type { Engine } from '../engine/engine';
 
 type TimerResultHandler = (label: string, nanoseconds: number) => void;
 
+interface ExtDisjointTimerQueryWebGL2 {
+  readonly TIME_ELAPSED_EXT: GLenum;
+  readonly GPU_DISJOINT_EXT: GLenum;
+}
+
 export class GpuTimer {
   private gl: WebGL2RenderingContext;
-  private ext: any;
+  private ext: ExtDisjointTimerQueryWebGL2 | null;
   private pending: Array<{ q: WebGLQuery; label: string }> = [];
   private warned = false;
 
-  constructor(private engine: Engine) {
+  constructor(engine: Engine) {
     this.gl = engine.gl;
-    this.ext = this.gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    this.ext = this.gl.getExtension('EXT_disjoint_timer_query_webgl2') as ExtDisjointTimerQueryWebGL2 | null;
   }
 
   get supported(): boolean {

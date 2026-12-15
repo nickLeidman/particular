@@ -40,8 +40,6 @@ footer {
 /* Floating Tweakpane */
 .pane-wrapper {
   position: fixed;
-  top: 0;
-  right: 0;
   z-index: 1000;
   inset: 0 0 0 0;
   display: flex;
