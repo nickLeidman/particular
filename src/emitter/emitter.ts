@@ -8,6 +8,7 @@ import emitterFragmentShader from './emitterFragmentShader.glsl';
 import emitterVertexShader from './emitterVertexShader.glsl';
 import type {
   BatchHandle,
+  EmitOptions,
   EmitterOptions,
   EnvelopeMode,
   ParticleBatchOptions,
@@ -24,6 +25,7 @@ import type {
 const EMITTER_UBO_FLOAT_COUNT = 100;
 const EMITTER_UBO_BYTE_SIZE = EMITTER_UBO_FLOAT_COUNT * Float32Array.BYTES_PER_ELEMENT;
 const INITIAL_UBO_BATCH_CAPACITY = 4;
+const BATCH_ID_SPACE = 256 * 256;
 const UBO_INDEX_BATCH_AGE = 16;
 const UBO_INDEX_BASE_GENERATION = 91;
 const UBO_INDEX_TIME_SINCE_STOP = 92;
@@ -37,6 +39,10 @@ const DEFAULT_ENVELOPE: ParticleEnvelope = {
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
+}
+
+function normalizeBatchId(id: number): number {
+  return ((Math.floor(id) % BATCH_ID_SPACE) + BATCH_ID_SPACE) % BATCH_ID_SPACE;
 }
 
 function envelopeModeToShader(mode: EnvelopeMode): number {
@@ -485,10 +491,15 @@ export class Emitter extends Entity {
     };
   }
 
-  emit(options: ParticleBatchOptions): BatchHandle {
-    const startTime = this.engine.now();
+  emit(options: ParticleBatchOptions, emitOptions?: EmitOptions): BatchHandle {
+    const startTime =
+      emitOptions?.startTime !== undefined && Number.isFinite(emitOptions.startTime) ? emitOptions.startTime : this.engine.now();
+    const id =
+      emitOptions?.id !== undefined && Number.isFinite(emitOptions.id)
+        ? normalizeBatchId(emitOptions.id)
+        : Math.floor(Math.random() * BATCH_ID_SPACE);
     const handleId = this.nextHandleId++;
-    const batch = this.createBatch(options, (startTime * (1 + Math.random())) % (256 * 256), startTime, handleId, null);
+    const batch = this.createBatch(options, id, startTime, handleId, null);
     this.batches.push(batch);
     return this.createBatchHandle(handleId);
   }

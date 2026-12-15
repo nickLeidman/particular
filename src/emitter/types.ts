@@ -90,6 +90,21 @@ export interface PersistentProcessed {
   prewarm: boolean;
 }
 
+/** Optional overrides for batch identity and start time when calling `Emitter.emit()`. */
+export interface EmitOptions {
+  /**
+   * Deterministic batch seed/hash used for particle randomization (wrapped to integer `[0, 65535]`).
+   * Omit to generate a random, time-detached id.
+   */
+  id?: number;
+  /**
+   * Explicit batch start time in **ms** on the engine clock (`engine.now()`).
+   * Useful for synchronizing multiple emitters or scheduling a batch in the future/past.
+   * @default engine.now()
+   */
+  startTime?: number;
+}
+
 /** Handle returned by `Emitter.emit()` to manage an emitted batch's lifecycle. */
 export interface BatchHandle {
   readonly id: number;
