@@ -86,6 +86,32 @@ const handle = emitter.emit(batch);
 
 On resize, call `engine.resize(cssWidth, cssHeight)`; the engine refreshes each scene’s camera projection for the new resolution.
 
+### Optional modules (tree-shakeable)
+
+Optional subsystems are decoupled from `Engine` so unused features (and their shaders) are dropped by bundlers:
+
+```ts
+import { BloomEffect, GpuTimer } from '@nleidman/particular';
+
+// Post-processing bloom (enabled by default; register with engine.addEffect / engine.removeEffect)
+const bloom = new BloomEffect(engine, {
+  threshold: 0.8,
+  knee: 0.5,
+  intensity: 1.0,
+  radius: 1.0,
+  quality: 'medium',
+});
+engine.addEffect(bloom);
+bloom.setOptions({ intensity: 1.4 });
+
+// Opt-in WebGL2 GPU frame timing (call timer.dispose() on teardown)
+const timer = new GpuTimer(engine);
+let handle: { q: WebGLQuery; label: string } | null = null;
+// Inside EngineOptions onBeforeDraw / onAfterDraw:
+// onBeforeDraw: () => { if (timer.supported && timer.pendingCount < 4) handle = timer.begin('frame'); }
+// onAfterDraw: () => { timer.end(handle); handle = null; timer.poll((label, ns) => console.log(label, ns / 1e6)); }
+```
+
 ## Particle batch options
 
 Shape of `ParticleBatchOptions` (see `src/emitter/types.ts` in the repo):
@@ -196,12 +222,12 @@ export interface ParticleBatchOptions {
   Ks?: { r: number; g: number; b: number };
   Ns?: number;
   /**
-   * Sway: sideways displacement from simplex noise (amplitude in **pixels**). 0 = off.
+   * Sway: sideways displacement from smooth 1D gradient Perlin noise (amplitude in **pixels**). 0 = off.
    * @default 0
    */
   swayStrength?: number;
   /**
-   * Sway: time scale for noise sampling (e.g. age * scale). ~0.04 works well with period-2 tileable noise.
+   * Sway: time scale for sway noise sampling (`age * swayTimeScale`). Higher values oscillate faster.
    * @default 0.04
    */
   swayTimeScale?: number;

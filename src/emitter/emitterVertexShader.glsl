@@ -1,11 +1,11 @@
 #version 300 es
 
+precision highp float;
+
 #include ../shaderFragments/transform.frag
 #include ../shaderFragments/physics.frag
 #include ../shaderFragments/envelope.glsl
 #include ../shaderFragments/perlin1d.glsl
-
-precision highp float;
 
 in vec3 aPosition;
 in vec3 aNormal;
@@ -89,7 +89,6 @@ layout(std140) uniform Emitter {
     vec4 spawnRateNoiseParams;
 };
 
-uniform sampler2D uSimplexTexture;
 uniform float uBillboard;
 uniform float uUseLighting;
 uniform float uPixelRatio;
@@ -303,10 +302,12 @@ void main() {
             if (xLen < 1e-5) X = normalize(cross(vec3(1.0, 0.0, 0.0), Z));  // Z parallel to Y
             else X /= xLen;
             vec3 Y = cross(Z, X);
-            float u = mod(age * swayTimeScale, 2.0) * 0.5;  // [0,1) for period 2
-            float v = mod(instanceIndex + genHashOffset, 256.0) / 256.0;
-            float nX = texture(uSimplexTexture, vec2(u, v)).r * 2.0 - 1.0;
-            float nY = texture(uSimplexTexture, vec2(u + 0.5, v)).r * 2.0 - 1.0;
+            uint swaySeed = uint(instanceIndex) * 1664525u ^ uint(effectiveHash) * 1013904223u;
+            float swayPhase = age * swayTimeScale * 2.56;
+            float phaseOffsetX = float(perlin1dHash(swaySeed ^ 0x517cc1b7u) & 0xffffu) * (1.0 / 65535.0);
+            float phaseOffsetY = float(perlin1dHash(swaySeed ^ 0x27d4eb2du) & 0xffffu) * (1.0 / 65535.0);
+            float nX = perlin1dSigned(swayPhase + phaseOffsetX, swaySeed);
+            float nY = perlin1dSigned(swayPhase + phaseOffsetY, swaySeed ^ 0x9e3779b9u);
             sway = swayStrength * (nX * X + nY * Y);
         }
     } else {

@@ -1,10 +1,24 @@
-import { BloomEffect, type BloomOptions, DEFAULT_BLOOM_OPTIONS, normalizeBloomOptions } from '../effects/bloom/bloom';
-import { GpuTimer } from '../gpuTimer/gpuTimer';
-import { SimplexNoise } from '../noise/simplex/simplexNoise';
 import type { Scene } from '../scene/scene';
 import { Vec2 } from '../vec2';
 
-export type { BloomOptions, BloomQuality } from '../effects/bloom/bloom';
+/**
+ * Post-processing effect registered on an `Engine` via `engine.addEffect(effect)`.
+ *
+ * Rendering contract for `draw(sourceTexture, outputFramebuffer, outputTexture)`:
+ * - When `outputFramebuffer` and `outputTexture` are both `null`, this is the final pass and
+ *   should render directly to the default framebuffer (`engine.resetRenderTarget()` + `engine.resetViewport()`).
+ * - When non-null, `outputTexture` is NOT pre-attached to `outputFramebuffer` and NOT pre-cleared;
+ *   implementations must attach it (e.g. `engine.attachRenderTarget(outputTexture, outputFramebuffer)`).
+ * - `DEPTH_TEST` is disabled before `draw()` is called. Effects that enable `BLEND` must restore it
+ *   via `engine.resetBlend()` before returning.
+ * - `dispose?()` is called automatically by `engine.dispose()` unless `{ disposeEffects: false }` is passed.
+ */
+export interface PostProcessEffect {
+  isEnabled(): boolean;
+  draw(sourceTexture: WebGLTexture, outputFramebuffer: WebGLFramebuffer | null, outputTexture: WebGLTexture | null): void;
+  onResize?(): void;
+  dispose?(): void;
+}
 
 export interface FrameTextureFormat {
   readonly internalFormat: number;
@@ -66,16 +80,12 @@ export class Engine {
   private currentRenderTarget: 'A' | 'B' = 'A';
   private activeFramebuffer: WebGLFramebuffer | null = null;
   private postProcessingPipeline: ((sourceTexture: WebGLTexture) => void)[] = [];
+  private effects: PostProcessEffect[] = [];
   private overlayCallbacks: (() => void)[] = [];
   private wasActiveLastFrame = false;
-  private bloomOptions: BloomOptions = { ...DEFAULT_BLOOM_OPTIONS };
-  private bloomEffect: BloomEffect | null = null;
-  private sharedSimplexTexture: WebGLTexture | null = null;
 
   private anisotropyChecked = false;
   private anisotropyInfo: AnisotropyInfo = { ext: null, maxAnisotropy: 1 };
-
-  timer: GpuTimer;
 
   private onBeforeDraw: (() => void) | undefined;
   private onAfterDraw: (() => void) | undefined;
@@ -99,7 +109,7 @@ export class Engine {
       antialias: options.antialias ?? false,
       depth: this.depthEnabled,
       stencil: false,
-    });
+    }) as WebGL2RenderingContext | null;
     if (!gl) {
       throw new Error('WebGL is not supported');
     }
@@ -128,8 +138,6 @@ export class Engine {
     const uboAlignment = gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT) as number;
     this.uniformBufferOffsetAlignment = Math.max(4, uboAlignment || 256);
 
-    this.timer = new GpuTimer(this);
-
     if (this.depthEnabled) {
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LESS);
@@ -148,8 +156,15 @@ export class Engine {
     this.scenes.push(scene);
   }
 
+  private hasActiveEffects(): boolean {
+    for (let i = 0; i < this.effects.length; i++) {
+      if (this.effects[i].isEnabled()) return true;
+    }
+    return false;
+  }
+
   private needsPostProcessing(): boolean {
-    return this.postProcessingPipeline.length > 0 || this.bloomOptions.enabled;
+    return this.postProcessingPipeline.length > 0 || this.hasActiveEffects();
   }
 
   private ensurePostProcessingTargets(): void {
@@ -211,8 +226,13 @@ export class Engine {
       return;
     }
 
-    const hasBloom = this.bloomOptions.enabled && this.bloomEffect !== null;
-    const hasPostProcessing = this.postProcessingPipeline.length > 0 || hasBloom;
+    let lastEnabledEffectIndex = -1;
+    for (let i = 0; i < this.effects.length; i++) {
+      if (this.effects[i].isEnabled()) {
+        lastEnabledEffectIndex = i;
+      }
+    }
+    const hasPostProcessing = this.postProcessingPipeline.length > 0 || lastEnabledEffectIndex !== -1;
     if (hasPostProcessing) {
       this.ensurePostProcessingTargets();
       const [targetTexture] = this.getCurrentRenderTarget();
@@ -241,17 +261,21 @@ export class Engine {
 
     // render the post-processing
     if (hasPostProcessing) {
-      if (hasBloom && this.bloomEffect) {
-        const sourceTexture = this.getCurrentRenderSource();
-        const isLastPass = this.postProcessingPipeline.length === 0;
-        if (!isLastPass) {
-          const [bloomTargetTexture] = this.getCurrentRenderTarget();
-          this.bloomEffect.draw(sourceTexture, this.buffer, bloomTargetTexture);
-        } else {
-          this.bloomEffect.draw(sourceTexture, null, null);
+      if (lastEnabledEffectIndex !== -1) {
+        for (let i = 0; i <= lastEnabledEffectIndex; i++) {
+          const effect = this.effects[i];
+          if (!effect.isEnabled()) continue;
+          const sourceTexture = this.getCurrentRenderSource();
+          const isLastPass = i === lastEnabledEffectIndex && this.postProcessingPipeline.length === 0;
+          if (!isLastPass) {
+            const [effectTargetTexture] = this.getCurrentRenderTarget();
+            effect.draw(sourceTexture, this.buffer, effectTargetTexture);
+          } else {
+            effect.draw(sourceTexture, null, null);
+          }
+          this.resetRenderTarget();
+          this.flipRenderTarget();
         }
-        this.resetRenderTarget();
-        this.flipRenderTarget();
       }
       this.postProcessing();
     }
@@ -343,8 +367,8 @@ export class Engine {
         this.ensurePostProcessingTargets();
       }
     }
-    if (this.bloomEffect) {
-      this.bloomEffect.onResize();
+    for (let i = 0; i < this.effects.length; i++) {
+      this.effects[i].onResize?.();
     }
 
     for (let i = 0; i < this.scenes.length; i++) {
@@ -370,25 +394,25 @@ export class Engine {
   }
 
   /* Post Processing */
-  setBloom(options: Partial<BloomOptions>): BloomOptions {
-    this.bloomOptions = normalizeBloomOptions(this.bloomOptions, options);
-    if (this.bloomOptions.enabled) {
-      if (!this.bloomEffect) {
-        this.bloomEffect = new BloomEffect(this);
-      }
-      this.bloomEffect.setOptions(this.bloomOptions);
-      this.ensurePostProcessingTargets();
-    } else if (this.bloomEffect) {
-      this.bloomEffect.setOptions(this.bloomOptions);
+  /** Register a post-processing effect (e.g. `new BloomEffect(engine, options)`). */
+  addEffect(effect: PostProcessEffect): void {
+    if (this.disposed) return;
+    if (this.effects.indexOf(effect) === -1) {
+      this.effects.push(effect);
     }
-    return { ...this.bloomOptions };
+    if (effect.isEnabled()) {
+      this.ensurePostProcessingTargets();
+    }
   }
 
-  getBloom(): BloomOptions {
-    return { ...this.bloomOptions };
+  /** Remove a previously registered post-processing effect (does not dispose it). */
+  removeEffect(effect: PostProcessEffect): void {
+    const i = this.effects.indexOf(effect);
+    if (i !== -1) this.effects.splice(i, 1);
   }
 
   attachPostProcessor(processor: (sourceTexture: WebGLTexture) => void) {
+    if (this.disposed) return;
     this.postProcessingPipeline.push(processor);
     this.ensurePostProcessingTargets();
   }
@@ -449,16 +473,6 @@ export class Engine {
       }
     }
     return this.anisotropyInfo;
-  }
-
-  /** Returns a shared 256x256 tileable R8 Simplex noise texture, created lazily once per Engine. */
-  getSharedSimplexTexture(): WebGLTexture {
-    if (!this.sharedSimplexTexture) {
-      const simplex = new SimplexNoise(this, { width: 256, height: 256, scale: 0.04, period: 2 });
-      this.sharedSimplexTexture = simplex.render();
-      simplex.dispose({ keepTexture: true });
-    }
-    return this.sharedSimplexTexture;
   }
 
   /* Time */
@@ -602,26 +616,22 @@ export class Engine {
 
   /**
    * Stop the render loop and release all GPU resources owned by this Engine. Idempotent.
+   * Registered post-processing effects are disposed by default (pass `{ disposeEffects: false }` to keep them alive).
    * Pass `{ disposeScenes: true }` to also dispose all registered scenes and their entities.
    */
-  dispose(options?: { disposeScenes?: boolean }): void {
+  dispose(options?: { disposeScenes?: boolean; disposeEffects?: boolean }): void {
     if (this.disposed) return;
     this.pause();
     this.disposed = true;
 
     this.disposePostProcessingTargets();
 
-    if (this.bloomEffect) {
-      this.bloomEffect.dispose();
-      this.bloomEffect = null;
+    if (options?.disposeEffects !== false) {
+      for (let i = 0; i < this.effects.length; i++) {
+        this.effects[i].dispose?.();
+      }
     }
-
-    if (this.sharedSimplexTexture) {
-      this.gl.deleteTexture(this.sharedSimplexTexture);
-      this.sharedSimplexTexture = null;
-    }
-
-    this.timer.dispose();
+    this.effects.length = 0;
 
     if (options?.disposeScenes) {
       for (let i = 0; i < this.scenes.length; i++) {

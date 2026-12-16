@@ -1,5 +1,4 @@
 import type { Engine } from '../../engine/engine';
-import { QuadRenderer } from '../../textureRenderer/quadRenderer';
 import simplexFragmentShader from './simplexFragmentShader.glsl';
 import simplexVertexShader from './simplexVertexShader.glsl';
 
@@ -22,7 +21,6 @@ export class SimplexNoise {
   private readonly program: WebGLProgram;
   private readonly texture: WebGLTexture;
   private readonly framebuffer: WebGLFramebuffer;
-  private quadRenderer: QuadRenderer | null = null;
   private readonly uScaleLoc: WebGLUniformLocation;
   private readonly uPeriodLoc: WebGLUniformLocation;
 
@@ -87,17 +85,6 @@ export class SimplexNoise {
     return this.texture;
   }
 
-  /**
-   * Draw the current noise texture to the currently bound framebuffer (full-screen quad).
-   * Call render() at least once first. Use with engine.attachOverlay(() => simplex.draw()) for preview.
-   */
-  draw(): void {
-    if (!this.quadRenderer) {
-      this.quadRenderer = new QuadRenderer(this.engine);
-    }
-    this.quadRenderer.draw(this.texture);
-  }
-
   /** Release GPU resources owned by this noise generator. Pass `{ keepTexture: true }` to retain the rendered texture. */
   dispose(options?: { keepTexture?: boolean }): void {
     const gl = this.engine.gl;
@@ -105,10 +92,6 @@ export class SimplexNoise {
     gl.deleteFramebuffer(this.framebuffer);
     if (!options?.keepTexture) {
       gl.deleteTexture(this.texture);
-    }
-    if (this.quadRenderer) {
-      this.quadRenderer.dispose();
-      this.quadRenderer = null;
     }
   }
 

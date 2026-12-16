@@ -4,15 +4,13 @@
  * Canvas 2D does not resolve CSS var(); colors are read via getComputedStyle from the pane.
  */
 
-/** Minimal engine shape needed for GPU timer; avoids importing full Engine from package. */
-interface EngineWithTimer {
-  timer: {
-    supported: boolean;
-    pendingCount: number;
-    begin: (label: string) => { q: WebGLQuery; label: string } | null;
-    end: (handle: { q: WebGLQuery; label: string } | null) => void;
-    poll: (onResult?: (label: string, nanoseconds: number) => void) => void;
-  };
+/** Minimal GPU timer shape; avoids coupling to full GpuTimer class here. */
+export interface GpuTimerLike {
+  supported: boolean;
+  pendingCount: number;
+  begin: (label: string) => { q: WebGLQuery; label: string } | null;
+  end: (handle: { q: WebGLQuery; label: string } | null) => void;
+  poll: (onResult?: (label: string, nanoseconds: number) => void) => void;
 }
 
 const HISTORY_LENGTH = 120;
@@ -129,13 +127,13 @@ function createFrameTimeGraphRow(paneElement: HTMLElement, frameTimeHistory: num
 }
 
 export type FrameTimeGraphCallbacks = {
-  onBeforeDraw: (engine: EngineWithTimer) => void;
-  onAfterDraw: (engine: EngineWithTimer) => void;
+  onBeforeDraw: (timer: GpuTimerLike) => void;
+  onAfterDraw: (timer: GpuTimerLike) => void;
 };
 
 /**
  * Creates the frame time graph row, inserts it into the pane, and returns
- * callbacks to pass to Engine. Callbacks use engine.timer (GPU) only.
+ * callbacks to drive with a GpuTimer instance.
  */
 export function setupFrameTimeGraph(pane: { element: HTMLElement }): FrameTimeGraphCallbacks {
   const frameTimeHistory: number[] = [];
@@ -156,22 +154,22 @@ export function setupFrameTimeGraph(pane: { element: HTMLElement }): FrameTimeGr
   }
 
   return {
-    onBeforeDraw: (engine: EngineWithTimer) => {
-      if (!engine.timer.supported) {
+    onBeforeDraw: (timer: GpuTimerLike) => {
+      if (!timer.supported) {
         if (labelEl) labelEl.textContent = 'GPU time (ms) — not supported';
         return;
       }
       // Throttle: only begin when few pending (some drivers limit simultaneous queries)
-      if (engine.timer.pendingCount < 4) {
-        pendingGpuHandle = engine.timer.begin('frame');
+      if (timer.pendingCount < 4) {
+        pendingGpuHandle = timer.begin('frame');
       }
     },
-    onAfterDraw: (engine: EngineWithTimer) => {
-      if (engine.timer.supported) {
+    onAfterDraw: (timer: GpuTimerLike) => {
+      if (timer.supported) {
         if (labelEl) labelEl.textContent = 'GPU time (ms)';
-        engine.timer.end(pendingGpuHandle);
+        timer.end(pendingGpuHandle);
         pendingGpuHandle = null;
-        engine.timer.poll((_label, ns) => {
+        timer.poll((_label, ns) => {
           pushMsAndDraw(ns / 1e6);
         });
       }

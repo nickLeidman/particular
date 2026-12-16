@@ -1,7 +1,5 @@
 #version 300 es
 
-#include ../../shaderFragments/transform.frag
-
 precision highp float;
 
 in vec4 aPosition;

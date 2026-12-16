@@ -1,6 +1,6 @@
 import { Engine } from '../engine/engine';
-import { Body, type GeometryVAO } from '../entities';
 import { Entity } from '../entities/entity/entity';
+import { createGeometryVAOs, disposeGeometryVAOs, type GeometryVAO } from '../entities/geometryVao';
 import type { Geometry } from '../loaders/objectLoader/types';
 import { M4 } from '../m4';
 import { normalizePerlin1D, PERLIN1D_PERIOD } from '../noise/perlin1d';
@@ -188,7 +188,6 @@ export class Emitter extends Entity {
   private uboCapacityBatches = 0;
   private uboStaging = new Float32Array(0);
   private readonly activeDrawBatches: EmitterBatch[] = [];
-  private readonly simplexNoise: WebGLTexture;
   /** 1x1 white texture used when no particle texture is set (keeps sampler valid). */
   private readonly whiteTexture: WebGLTexture;
   private particleTexture?: WebGLTexture;
@@ -211,7 +210,6 @@ export class Emitter extends Entity {
     const gl = this.gl;
 
     this.atlasLayout = this.options.atlasLayout ?? { rows: 1, columns: 1 };
-    this.simplexNoise = engine.getSharedSimplexTexture();
 
     const whiteTex = gl.createTexture();
     if (!whiteTex) throw new Error('Failed to create whiteTexture');
@@ -236,12 +234,10 @@ export class Emitter extends Entity {
 
     this.particleTexture = options.texture;
 
-    // Bind constant sampler texture units once (uSimplexTexture -> 0, uParticleTexture -> 1).
+    // Bind constant sampler texture unit once (uParticleTexture -> 0).
     gl.useProgram(this.program);
-    const uSimplexTexture = gl.getUniformLocation(this.program, 'uSimplexTexture');
-    if (uSimplexTexture !== null) gl.uniform1i(uSimplexTexture, 0);
     const uParticleTexture = gl.getUniformLocation(this.program, 'uParticleTexture');
-    if (uParticleTexture !== null) gl.uniform1i(uParticleTexture, 1);
+    if (uParticleTexture !== null) gl.uniform1i(uParticleTexture, 0);
 
     this.uBillboard = gl.getUniformLocation(this.program, 'uBillboard');
     this.uUseLighting = gl.getUniformLocation(this.program, 'uUseLighting');
@@ -249,7 +245,7 @@ export class Emitter extends Entity {
     this.uPixelRatio = gl.getUniformLocation(this.program, 'uPixelRatio');
 
     const geometries = options.modelGeometries?.length ? options.modelGeometries : DEFAULT_QUAD_GEOMETRIES;
-    this.objects = Body.createVAOs(engine, this.program, geometries).objects;
+    this.objects = createGeometryVAOs(engine, this.program, geometries);
   }
 
   setTexture(texture: WebGLTexture | null | undefined) {
@@ -643,11 +639,8 @@ export class Emitter extends Entity {
     // Pass 3: Bind emitter pipeline state and issue instanced draws per batch via bindBufferRange.
     gl.useProgram(this.program);
 
-    // Bind simplex noise for sway (unit 0) and particle texture (unit 1; 1x1 white fallback keeps sampler valid).
+    // Bind particle texture (unit 0; 1x1 white fallback keeps sampler valid).
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.simplexNoise);
-
-    gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.particleTexture ?? this.whiteTexture);
 
     gl.uniform1f(this.uBillboard, this.options.orientation === 'billboard' ? 1.0 : 0.0);
@@ -711,7 +704,7 @@ export class Emitter extends Entity {
 
   /**
    * Release WebGL resources owned by this Emitter (UBO, fallback white texture, VAOs/VBOs/EBOs, and program).
-   * Does not delete Engine's shared simplex noise texture or user-supplied particleTexture. Idempotent.
+   * Does not delete user-supplied particleTexture. Idempotent.
    */
   override dispose(): void {
     if (this.disposed) return;
@@ -721,7 +714,7 @@ export class Emitter extends Entity {
     this.uboCapacityBatches = 0;
     this.gl.deleteBuffer(this.particleBuffer);
     this.gl.deleteTexture(this.whiteTexture);
-    Body.disposeVAOs(this.gl, this.objects);
+    disposeGeometryVAOs(this.gl, this.objects);
     super.dispose();
   }
 }

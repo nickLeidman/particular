@@ -14,19 +14,6 @@ vec3 displaceInFluid(vec3 velocity, vec3 acceleration, float time, float drag) {
     return (1.0 / k) * log(1.0 + k * vMag * time) * vDir + accelDisp;
 }
 
-/** Current velocity at time t (derivative of displaceInFluid). Used e.g. for sway reference frame. */
-vec3 velocityInFluid(vec3 velocity, vec3 acceleration, float time, float drag) {
-    float k = drag;
-    if (k < 1e-9) {
-        return velocity + acceleration * time;
-    }
-    float vMag = length(velocity);
-    if (vMag <= 1e-9) {
-        return acceleration * time;
-    }
-    return velocity / (1.0 + k * vMag * time) + acceleration * time;
-}
-
 /** Combined displacement and velocity at time t, sharing vMag and (1 + k * vMag * time). */
 void displaceAndVelocityInFluid(
     vec3 velocity,

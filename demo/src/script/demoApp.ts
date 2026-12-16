@@ -1,14 +1,17 @@
 import {
   type BatchHandle,
+  BloomEffect,
   Camera,
   Emitter,
   EmitterDebugOverlay,
   type EmitterOrientation,
   Engine,
   type Geometry,
+  GpuTimer,
   Light,
   ObjectLoader,
   type ParticleBatchOptions,
+  QuadRenderer,
   Scene,
   SimplexNoise,
   TextureLoader,
@@ -51,14 +54,22 @@ export function createDemoApp(container: HTMLDivElement, params: Params, frameTi
   canvas.style.transform = `scale(${1 / window.devicePixelRatio})`;
   container.appendChild(canvas);
 
+  let gpuTimer: GpuTimer | null = null;
   const engine = new Engine(canvas, {
     size: { x: container.clientWidth, y: container.clientHeight },
     pixelRatio: window.devicePixelRatio,
     ...(frameTimeCallbacks && {
-      onBeforeDraw: () => frameTimeCallbacks.onBeforeDraw(engine),
-      onAfterDraw: () => frameTimeCallbacks.onAfterDraw(engine),
+      onBeforeDraw: () => {
+        if (gpuTimer) frameTimeCallbacks.onBeforeDraw(gpuTimer);
+      },
+      onAfterDraw: () => {
+        if (gpuTimer) frameTimeCallbacks.onAfterDraw(gpuTimer);
+      },
     }),
   });
+  if (frameTimeCallbacks) {
+    gpuTimer = new GpuTimer(engine);
+  }
 
   const loader = new ObjectLoader();
 
@@ -73,15 +84,22 @@ export function createDemoApp(container: HTMLDivElement, params: Params, frameTi
   });
   engine.addScene(scene);
 
+  let bloomEffect: BloomEffect | null = null;
   function setBloom(): void {
-    engine.setBloom({
+    const bloomConfig = {
       enabled: params.emitter.bloom.enabled,
       threshold: params.emitter.bloom.threshold,
       knee: params.emitter.bloom.knee,
       intensity: params.emitter.bloom.intensity,
       radius: params.emitter.bloom.radius,
       quality: params.emitter.bloom.quality,
-    });
+    };
+    if (bloomConfig.enabled && !bloomEffect) {
+      bloomEffect = new BloomEffect(engine, bloomConfig);
+      engine.addEffect(bloomEffect);
+    } else if (bloomEffect) {
+      bloomEffect.setOptions(bloomConfig);
+    }
   }
   setBloom();
 
@@ -164,17 +182,27 @@ export function createDemoApp(container: HTMLDivElement, params: Params, frameTi
 
   applyTextureChoice();
 
-  const simplexNoise = new SimplexNoise(engine, {
-    width: 256,
-    height: 256,
-    scale: 0.04,
-    period: 2,
-  });
-  simplexNoise.render();
-  const noiseOverlayCallback = () => simplexNoise.draw();
+  let simplexNoise: SimplexNoise | null = null;
+  let noiseQuadRenderer: QuadRenderer | null = null;
+  const noiseOverlayCallback = () => {
+    if (!simplexNoise) {
+      simplexNoise = new SimplexNoise(engine, {
+        width: 256,
+        height: 256,
+        scale: 0.04,
+        period: 2,
+      });
+      simplexNoise.render();
+    }
+    if (!noiseQuadRenderer) {
+      noiseQuadRenderer = new QuadRenderer(engine);
+    }
+    noiseQuadRenderer.draw(simplexNoise.getTexture());
+  };
   function setNoisePreviewVisible(visible: boolean) {
     if (visible) {
       engine.attachOverlay(noiseOverlayCallback);
+      engine.draw();
     } else {
       engine.removeOverlay(noiseOverlayCallback);
       engine.draw();

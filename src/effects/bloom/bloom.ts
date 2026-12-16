@@ -1,5 +1,5 @@
 import quadVertexShader from '../../commonShaders/quadVertexShader.glsl';
-import type { Engine } from '../../engine/engine';
+import type { Engine, PostProcessEffect } from '../../engine/engine';
 import bloomBlurFragmentShader from './bloomBlurFragmentShader.glsl';
 import bloomCompositeFragmentShader from './bloomCompositeFragmentShader.glsl';
 import bloomDownsampleFragmentShader from './bloomDownsampleFragmentShader.glsl';
@@ -29,7 +29,7 @@ type BloomLevel = {
 };
 
 export const DEFAULT_BLOOM_OPTIONS: BloomOptions = {
-  enabled: false,
+  enabled: true,
   threshold: 1.0,
   knee: 0.5,
   intensity: 1.0,
@@ -55,7 +55,7 @@ const QUALITY_MAX_LEVELS: Record<BloomQuality, number> = {
   high: 6,
 };
 
-export class BloomEffect {
+export class BloomEffect implements PostProcessEffect {
   private options: BloomOptions = { ...DEFAULT_BLOOM_OPTIONS };
   private readonly prefilterProgram: BloomProgram;
   private readonly downsampleProgram: BloomProgram;
@@ -71,7 +71,10 @@ export class BloomEffect {
   private allocatedQuality: BloomQuality = 'medium';
   private disposed = false;
 
-  constructor(private readonly engine: Engine) {
+  constructor(
+    private readonly engine: Engine,
+    options?: Partial<BloomOptions>,
+  ) {
     const gl = this.engine.gl;
     const framebuffer = gl.createFramebuffer();
     if (!framebuffer) {
@@ -87,6 +90,10 @@ export class BloomEffect {
       uSceneTexture: 0,
       uBloomTexture: 1,
     });
+
+    if (options) {
+      this.setOptions(options);
+    }
   }
 
   setOptions(options: Partial<BloomOptions>): BloomOptions {
@@ -102,7 +109,7 @@ export class BloomEffect {
   }
 
   isEnabled(): boolean {
-    return this.options.enabled;
+    return !this.disposed && this.options.enabled;
   }
 
   onResize(): void {
@@ -116,8 +123,12 @@ export class BloomEffect {
 
   draw(sceneTexture: WebGLTexture, outputFramebuffer: WebGLFramebuffer | null = null, outputTexture: WebGLTexture | null = null): void {
     if (this.disposed) return;
+    if (!this.options.enabled) {
+      this.compositeWithoutBloom(sceneTexture, outputFramebuffer, outputTexture);
+      return;
+    }
     this.ensureTargets();
-    if (!this.options.enabled || this.levels.length === 0) {
+    if (this.levels.length === 0) {
       this.compositeWithoutBloom(sceneTexture, outputFramebuffer, outputTexture);
       return;
     }
